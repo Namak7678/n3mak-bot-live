@@ -1026,6 +1026,71 @@ const server = http.createServer(async (req, res) => {
 // Publish the radar as a public page on GitHub Pages: the bot owns its own outlet,
 // so the feed is indexable and shareable without any third party dashboard.
 
+
+async function publishDataset(idx) {
+  try {
+    const day = new Date().toISOString().slice(0, 10);
+    const payload = JSON.stringify({ updated: new Date().toISOString(), countries: idx }, null, 1);
+    await ghPutTo("n3mak-exposure-index", "data/latest.json", payload, "Daily snapshot");
+    await ghPutTo("n3mak-exposure-index", `data/${day}.json`, payload, `Snapshot ${day}`);
+    const rows = idx.slice(0, 20).map((c) => `| ${c.country} | ${c.victims} | ${c.index} | ${c.level} |`).join("\n");
+    const table = `| Country | Published victims | Index | Level |\n|---|---|---|---|\n${rows}`;
+    const readme = `# N3mak Exposure Index
+
+A daily dataset of companies that ransomware groups published on their own leak sites, counted per country.
+Rebuilt every six hours by an autonomous agent. Free to use with attribution.
+
+**Live board:** https://namak7678.github.io/n3mak-radar/
+**Press and method:** https://namak7678.github.io/n3mak-radar/press.html
+**Machine readable:** https://n3mak-bot-n7dx.onrender.com/api/index
+
+## Current reading (${new Date().toISOString().slice(0, 10)})
+
+${table}
+
+The index scales the country with the largest share of published victims in the window to 100.
+
+## Use it
+
+    curl -s https://n3mak-bot-n7dx.onrender.com/api/index
+
+Badge for any country, updates itself:
+
+    <img src="https://n3mak-bot-n7dx.onrender.com/badge/NL.svg" height="26" alt="NL exposure index">
+
+## What this is not
+
+It counts only companies the groups published themselves, so quiet incidents are invisible. It is not a
+penetration test, it never claims a breach, and it does not probe any network.
+
+## Licence
+
+Data may be reused with attribution to "N3mak Exposure Index".
+`;
+    await ghPutTo("n3mak-exposure-index", "README.md", readme, "Refresh dataset readme");
+    console.log("dataset published:", idx.length, "countries");
+  } catch (e) { console.error("publishDataset:", e.message); }
+}
+
+async function ghPutTo(repo, path, content, message) {
+  const token = process.env.GITHUB_ACCESS_TOKEN;
+  if (!token) return false;
+  const api = `https://api.github.com/repos/Namak7678/${repo}/contents/${path}`;
+  let sha = null;
+  try {
+    const r = await fetch(api, { headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json" } });
+    if (r.ok) sha = (await r.json()).sha;
+  } catch (e) { /* new file */ }
+  const body = { message: message || "update", content: Buffer.from(content).toString("base64"), branch: "main" };
+  if (sha) body.sha = sha;
+  const put = await fetch(api, {
+    method: "PUT",
+    headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json", "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  return put.ok;
+}
+
 async function ghPut(path, content, message) {
   const token = process.env.GITHUB_ACCESS_TOKEN;
   if (!token) return false;
@@ -1123,6 +1188,7 @@ td,th{border:1px solid #232733;padding:8px;text-align:left;vertical-align:top}th
       if (!ok) console.log("country page failed:", c.country);
     }
     console.log("country pages published:", Math.min(25, (idx || []).length));
+    await publishDataset(idx || []);
 
     // Europe aggregate: the number agencies actually sell against
     const EU = ["GB","NL","DE","FR","BE","IE","ES","IT","PT","AT","PL","SE","DK","FI","NO","CH","CZ","RO","GR","HU"];
