@@ -1234,6 +1234,29 @@ async function rescueTick() {
   } catch (e) { console.error("rescueTick:", e.message); }
 }
 
+// Video channel: posts a short clip with a caption composed from live numbers.
+const VIDEO_POOL = [
+  "https://namak7678.github.io/n3mak-radar/media/radar-short.mp4",
+];
+
+async function videoTick() {
+  try {
+    const chans = await store.listChannels();
+    if (!chans.length) return;
+    const idx = await store.exposureIndex();
+    const total = idx.reduce((a, c) => a + c.victims, 0);
+    const top = idx.slice(0, 3).map((c) => `${c.country} ${c.victims}`).join(" · ");
+    const pick = VIDEO_POOL[Math.floor(Math.random() * VIDEO_POOL.length)];
+    const caption = `N3mak Exposure Index\n\n${total} companies published by ransomware groups.\nTop: ${top}\n\nFree board: https://namak7678.github.io/n3mak-radar/`;
+    let sent = 0;
+    for (const c of chans) {
+      const ok = await tg("sendVideo", { chat_id: c.chat_id, video: pick, caption, supports_streaming: true }).catch(() => null);
+      if (ok) sent += 1;
+    }
+    console.log(`video posted to ${sent}/${chans.length}`);
+  } catch (e) { console.error("videoTick:", e.message); }
+}
+
 async function broadcastTick() {
   try {
     const chans = await store.listChannels();
@@ -1339,6 +1362,8 @@ setInterval(publishRadarPage, 6 * 60 * 60 * 1000);
 setInterval(radarTick, 6 * 60 * 60 * 1000);
 setInterval(broadcastTick, POST_EVERY_MS);
 setTimeout(broadcastTick, 6 * 60 * 1000);
+setTimeout(videoTick, 20 * 60 * 1000);
+setInterval(videoTick, 12 * 60 * 60 * 1000);
 setTimeout(broadcastTick, 45 * 1000);
 
 // Self keep-alive: Render's free tier sleeps after 15 minutes without inbound traffic.
