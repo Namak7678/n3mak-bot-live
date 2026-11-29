@@ -6,6 +6,7 @@ const TOKEN = process.env.TELEGRAM_BOT_TOKEN;
 const BASE44_TOKEN = process.env.BASE44_SERVICE_TOKEN || process.env.BASE44_TOKEN || process.env.BASE44_KEY || "";
 const fs = require("fs");
 const store = require("./store");
+const { getExposureIndex } = require("./exposure-index");
 const OUTLETS = require("./outlets.json");
 store.init();
 const POST_EVERY_MS = 4 * 60 * 60 * 1000;
@@ -904,16 +905,16 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === "GET" && req.url.startsWith("/api/index")) {
-    const idx = await store.exposureIndex();
+    const index = await getExposureIndex(await store.exposureIndex());
     res.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": "*" });
-    res.end(JSON.stringify({ updated: new Date().toISOString(), countries: idx.slice(0, 60) }));
+    res.end(JSON.stringify(index));
     return;
   }
 
   if (req.method === "GET" && req.url.startsWith("/badge/")) {
     const cc = (req.url.split("/")[2] || "").split(".")[0].toUpperCase().slice(0, 2);
-    const idx = await store.exposureIndex();
-    const row = idx.find((x) => x.country === cc);
+    const index = await getExposureIndex(await store.exposureIndex());
+    const row = index.countries.find((x) => x.country === cc);
     const value = row ? `${row.index}/100 ${row.level}` : "no data";
     const color = !row ? "#555" : row.level === "critical" ? "#e11d48" : row.level === "elevated" ? "#f59e0b" : "#22d3ee";
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="230" height="26" role="img" aria-label="N3mak exposure ${cc}">
