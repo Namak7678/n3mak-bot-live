@@ -685,16 +685,20 @@ async function handleUpdate(u) {
   }
 
   if (text.startsWith("/index")) {
-    const idx = await store.exposureIndex();
-    if (!idx.length) { await tg("sendMessage", { chat_id: msg.chat.id, text: "المؤشر قيد الحساب، اكتب /index بعد دقائق." }); return; }
+    const result = await getExposureIndex(await store.exposureIndex());
+    const idx = result.countries;
+    if (!idx.length) {
+      await tg("sendMessage", { chat_id: msg.chat.id, text: "المؤشر غير متاح مؤقتا؛ تعذر الوصول إلى قاعدة البيانات والنسخة المنشورة." });
+      return;
+    }
     const top = idx.slice(0, 12).map((x, i) => `${i + 1}. ${x.country} — ${x.index}/100 (${x.victims} حالة، ${x.level})`).join("\n");
+    const freshness = result.stale ? `\n\nتنبيه: نسخة احتياطية قديمة؛ آخر تحديث: ${result.updated || "غير معروف"}.` : "";
     await tg("sendMessage", {
       chat_id: msg.chat.id,
-      text: `مؤشر التعرض N3mak\n\n${top}\n\nشارة قابلة للتضمين:\nhttps://n3mak-bot-n7dx.onrender.com/badge/${idx[0].country}.svg\nاللوحة: https://namak7678.github.io/n3mak-radar/`,
+      text: `مؤشر التعرض N3mak\n\n${top}${freshness}\n\nشارة قابلة للتضمين:\nhttps://n3mak-bot-n7dx.onrender.com/badge/${idx[0].country}.svg\nاللوحة: https://namak7678.github.io/n3mak-radar/`,
     });
     return;
   }
-
   if (text.startsWith("/radar")) {
     const sig = await store.recentSignals(7);
     if (!sig.length) {
