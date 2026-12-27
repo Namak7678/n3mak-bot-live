@@ -852,7 +852,9 @@ async function ensureWebhook() {
       throw new Error((info && info.description) || `getWebhookInfo HTTP ${response.status}`);
     }
     const current = info.result && info.result.url;
-    if (current === WEBHOOK_URL) return;
+    // Re-assert setWebhook when a secret is configured: getWebhookInfo does not
+    // expose the configured secret, so URL equality alone cannot prove it matches.
+    if (current === WEBHOOK_URL && !WEBHOOK_SECRET) return;
     const payload = {
       url: WEBHOOK_URL,
       allowed_updates: ["message", "edited_message", "channel_post", "edited_channel_post", "callback_query", "pre_checkout_query", "my_chat_member", "chat_member"],
