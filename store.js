@@ -2,13 +2,44 @@
 // restart, so channel/order state must live in the database instead of a file.
 const { Pool } = require("pg");
 
+const { nextRetryDelay } = require("./db-retry");
+
 let pool = null;
 let ready = false;
+let retryTimer = null;
+let retryAttempt = 0;
+let initInProgress = false;
+
+function scheduleInitRetry(error) {
+  if (retryTimer) return;
+  retryAttempt += 1;
+  const delay = nextRetryDelay(retryAttempt);
+  const reason = error && error.message ? error.message : "unknown database error";
+  console.error(`store init failed: ${reason}; retrying in ${Math.round(delay / 1000)}s`);
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    init();
+  }, delay);
+  if (typeof retryTimer.unref === "function") retryTimer.unref();
+}
 
 function init() {
   const url = process.env.DATABASE_URL;
-  if (!url) return;
-  pool = new Pool({ connectionString: url, ssl: { rejectUnauthorized: false }, max: 3 });
+  if (!url) {
+    console.error("DATABASE_URL missing; persistent store disabled");
+    return;
+  }
+  if (ready || initInProgress) return;
+
+  if (!pool) {
+    pool = new Pool({ connectionString: url, ssl: { rejectUnauthorized: false }, max: 3 });
+    pool.on("error", (error) => {
+      ready = false;
+      scheduleInitRetry(error);
+    });
+  }
+
+  initInProgress = true;
   pool.query(`
     CREATE TABLE IF NOT EXISTS channels (
       chat_id TEXT PRIMARY KEY,
@@ -26,8 +57,18 @@ function init() {
       status TEXT DEFAULT 'pending',
       created TIMESTAMPTZ DEFAULT NOW()
     );
-  `).then(() => { ready = true; console.log("store ready"); })
-    .catch((e) => console.error("store init failed:", e.message));
+  `).then(() => {
+    ready = true;
+    retryAttempt = 0;
+    if (retryTimer) clearTimeout(retryTimer);
+    retryTimer = null;
+    console.log("store ready");
+  }).catch((error) => {
+    ready = false;
+    scheduleInitRetry(error);
+  }).finally(() => {
+    initInProgress = false;
+  });
 }
 
 async function upsertChannel(chatId, title) {
@@ -168,18 +209,28 @@ async function ensureInvoices() {
     baseline NUMERIC,
     address TEXT,
     created TIMESTAMPTZ DEFAULT NOW(),
-    paid_at TIMESTAMPTZ
+    paid_at TIMESTAMPTZ,
+    created_block BIGINT,
+    last_checked_block BIGINT,
+    tx_hash TEXT,
+    block_number BIGINT
   )`);
+  await pool.query("ALTER TABLE invoices ADD COLUMN IF NOT EXISTS created_block BIGINT");
+  await pool.query("ALTER TABLE invoices ADD COLUMN IF NOT EXISTS last_checked_block BIGINT");
+  await pool.query("ALTER TABLE invoices ADD COLUMN IF NOT EXISTS tx_hash TEXT");
+  await pool.query("ALTER TABLE invoices ADD COLUMN IF NOT EXISTS block_number BIGINT");
+  await pool.query("CREATE UNIQUE INDEX IF NOT EXISTS invoices_tx_hash_unique ON invoices(tx_hash) WHERE tx_hash IS NOT NULL");
 }
 
-async function createInvoice(chatId, product, amount, baseline, address) {
-  if (!ready) return null;
+async function createInvoice(chatId, product, amount, baseline, address, createdBlock) {
+  if (!ready || !createdBlock) return null;
   try {
     await ensureInvoices();
     const code = "NMK" + Date.now().toString(36).toUpperCase() + Math.floor(Math.random() * 90 + 10);
+    const firstScanBlock = (BigInt(createdBlock) - 1n).toString();
     await pool.query(
-      "INSERT INTO invoices (code, chat_id, product, amount, baseline, address) VALUES ($1,$2,$3,$4,$5,$6)",
-      [code, String(chatId), product || "N3mak service", amount, baseline, address]);
+      "INSERT INTO invoices (code, chat_id, product, amount, baseline, address, created_block, last_checked_block) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+      [code, String(chatId), product || "N3mak service", amount, baseline || 0, address, createdBlock, firstScanBlock]);
     return { code, amount };
   } catch (e) { console.error("createInvoice:", e.message); return null; }
 }
@@ -199,17 +250,38 @@ async function pendingInvoices() {
   try {
     await ensureInvoices();
     const r = await pool.query(
-      "SELECT code, chat_id, amount, baseline, address FROM invoices WHERE status = 'pending' ORDER BY created LIMIT 40");
+      "SELECT code, chat_id, amount, baseline, address, created_block, last_checked_block FROM invoices WHERE status = 'pending' ORDER BY created LIMIT 40");
     return r.rows || [];
   } catch (e) { return []; }
 }
 
-async function markInvoicePaid(code) {
-  if (!ready) return false;
+async function markInvoicePaid(code, txHash, blockNumber) {
+  if (!ready || !txHash || !blockNumber) return false;
   try {
-    await pool.query("UPDATE invoices SET status='paid', paid_at=NOW() WHERE code=$1", [code]);
+    const r = await pool.query(
+      "UPDATE invoices SET status='paid', paid_at=NOW(), tx_hash=$2, block_number=$3 WHERE code=$1 AND status='pending' AND tx_hash IS NULL",
+      [code, txHash, blockNumber]);
+    return r.rowCount === 1;
+  } catch (e) { return false; }
+}
+
+async function updateInvoiceScanBlock(code, blockNumber) {
+  if (!ready || !blockNumber) return false;
+  try {
+    await pool.query(
+      "UPDATE invoices SET last_checked_block=$2 WHERE code=$1 AND status='pending'",
+      [code, blockNumber]);
     return true;
   } catch (e) { return false; }
+}
+
+async function paidInvoiceTxHashes() {
+  if (!ready) return [];
+  try {
+    await ensureInvoices();
+    const r = await pool.query("SELECT tx_hash FROM invoices WHERE status='paid' AND tx_hash IS NOT NULL");
+    return (r.rows || []).map((row) => row.tx_hash);
+  } catch (e) { return []; }
 }
 
 async function recentInvoices(n) {
@@ -402,4 +474,4 @@ async function cleanTestChannels() {
 
 function isReady() { return ready; }
 
-module.exports = { init, upsertChannel, listChannels, addOrder, recentOrders, nextPost, seedPosts, cleanTestChannels, recordVisit, visitStats, addSignal, recentSignals, countSignals, createInvoice, getInvoice, pendingInvoices, markInvoicePaid, invoiceStats, recentInvoices, createClient, getClient, countClients, addSubscriber, listSubscribers, signalsByCountry, exposureIndex, queueDraft, takeDrafts, markDraft, outboxStats, freshVictimsWithDomain, touchWatch, watchStats, signalsByKind, isReady };
+module.exports = { init, upsertChannel, listChannels, addOrder, recentOrders, nextPost, seedPosts, cleanTestChannels, recordVisit, visitStats, addSignal, recentSignals, countSignals, createInvoice, getInvoice, pendingInvoices, markInvoicePaid, updateInvoiceScanBlock, paidInvoiceTxHashes, invoiceStats, recentInvoices, createClient, getClient, countClients, addSubscriber, listSubscribers, signalsByCountry, exposureIndex, queueDraft, takeDrafts, markDraft, outboxStats, freshVictimsWithDomain, touchWatch, watchStats, signalsByKind, isReady };

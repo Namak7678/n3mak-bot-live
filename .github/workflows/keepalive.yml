@@ -1,0 +1,28 @@
+name: N3mak Render keepalive
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Wake and verify the N3mak bot
+        shell: bash
+        run: |
+          set -euo pipefail
+          URL="https://n3mak-bot-n7dx.onrender.com/health"
+          for attempt in 1 2 3 4; do
+            if curl --fail --silent --show-error --max-time 25 "$URL"; then
+              echo
+              echo "N3mak Render health endpoint responded successfully."
+              exit 0
+            fi
+            echo "Health request attempt $attempt failed; retrying."
+            sleep 10
+          done
+          echo "N3mak Render health endpoint did not recover within the retry window."
+          exit 1
