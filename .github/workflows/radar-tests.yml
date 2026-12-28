@@ -1,0 +1,25 @@
+name: Radar fallback tests
+
+on:
+  pull_request:
+  push:
+    branches:
+      - "**"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install dependencies
+        run: npm install --ignore-scripts
+      - name: Run tests
+        run: npm test
+      - name: Validate JavaScript syntax
+        run: |
+          node --check bot.js
+          node --check store.js
+          node --check exposure-index.js
