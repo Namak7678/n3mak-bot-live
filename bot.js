@@ -38,7 +38,6 @@ const OR_MODELS = ["nvidia/nemotron-3-ultra-550b-a55b:free", "google/gemma-4-31b
 const PAY_ADDR = "0xE18e7F67Ad6429577af6c394eBE94717A87B3Fae";
 // PayPal is offered as a lighter option for clients who do not hold crypto.
 // There is no API to confirm a paypal.me transfer, so these orders stay manual.
-const PAYPAL_ME = "https://paypal.me/IhabYous";
 const PAY_API = "https://base44.app/api/apps/6ab5921b9ca1863c59719606/entities/Payment";
 const RPC = "https://bsc-dataseed.binance.org";
 const USDC_BSC = "0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d";
@@ -374,7 +373,7 @@ OFFERS (quote exactly, never invent others):
 
 PAYMENT (always answer with this, never say payment is unspecified):
 USDC on BNB Smart Chain (BEP-20): ${PAY_ADDR}
-Payment terms: 50% before start, 50% on delivery. Telegram Stars are accepted only for the digital blueprint pack. If a client asks for another method, say bank transfer details are issued on the invoice and ask for their country.
+Only USDC on BNB Smart Chain is currently enabled in this bot. Do not promise card, PayPal, or bank-transfer payment methods. Service projects require a 50% setup deposit before work and the remaining 50% on delivery; monthly maintenance is billed separately after agreement. Telegram Stars are accepted only for the digital blueprint pack.
 
 PROOF: we are a small AI automation team, we build with n8n and LLMs, and the digital pack in this bot is a real sample of the work.
 
@@ -761,7 +760,7 @@ async function handleUpdate(u) {
     const link = `https://namak7678.github.io/n3mak-pay/?id=${inv.code}`;
     await tg("sendMessage", {
       chat_id: msg.chat.id,
-      text: `فاتورة N3mak\n\nالرقم: ${inv.code}\nالبند: ${product}\nالمبلغ: ${amount} USDC (شبكة BNB Chain)\nالعنوان: ${PAY_ADDR}\nبديل بالبطاقة أو باي بال: ${PAYPAL_ME}\n\nصفحة الفاتورة: ${link}\n\nالحالة تتحدث تلقائيا فور وصول التحويل، ويصلك إشعار هنا.`,
+      text: `فاتورة N3mak\n\nالرقم: ${inv.code}\nالبند: ${product}\nالمبلغ: ${amount} USDC (شبكة BNB Chain)\nالعنوان: ${PAY_ADDR}\n\nصفحة الفاتورة: ${link}\n\nالحالة تتحدث تلقائيا بعد مطابقة التحويل على الشبكة وتأكيده.`,
     });
     return;
   }
