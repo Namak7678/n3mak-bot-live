@@ -2,13 +2,44 @@
 // restart, so channel/order state must live in the database instead of a file.
 const { Pool } = require("pg");
 
+const { nextRetryDelay } = require("./db-retry");
+
 let pool = null;
 let ready = false;
+let retryTimer = null;
+let retryAttempt = 0;
+let initInProgress = false;
+
+function scheduleInitRetry(error) {
+  if (retryTimer) return;
+  retryAttempt += 1;
+  const delay = nextRetryDelay(retryAttempt);
+  const reason = error && error.message ? error.message : "unknown database error";
+  console.error(`store init failed: ${reason}; retrying in ${Math.round(delay / 1000)}s`);
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    init();
+  }, delay);
+  if (typeof retryTimer.unref === "function") retryTimer.unref();
+}
 
 function init() {
   const url = process.env.DATABASE_URL;
-  if (!url) return;
-  pool = new Pool({ connectionString: url, ssl: { rejectUnauthorized: false }, max: 3 });
+  if (!url) {
+    console.error("DATABASE_URL missing; persistent store disabled");
+    return;
+  }
+  if (ready || initInProgress) return;
+
+  if (!pool) {
+    pool = new Pool({ connectionString: url, ssl: { rejectUnauthorized: false }, max: 3 });
+    pool.on("error", (error) => {
+      ready = false;
+      scheduleInitRetry(error);
+    });
+  }
+
+  initInProgress = true;
   pool.query(`
     CREATE TABLE IF NOT EXISTS channels (
       chat_id TEXT PRIMARY KEY,
@@ -26,8 +57,18 @@ function init() {
       status TEXT DEFAULT 'pending',
       created TIMESTAMPTZ DEFAULT NOW()
     );
-  `).then(() => { ready = true; console.log("store ready"); })
-    .catch((e) => console.error("store init failed:", e.message));
+  `).then(() => {
+    ready = true;
+    retryAttempt = 0;
+    if (retryTimer) clearTimeout(retryTimer);
+    retryTimer = null;
+    console.log("store ready");
+  }).catch((error) => {
+    ready = false;
+    scheduleInitRetry(error);
+  }).finally(() => {
+    initInProgress = false;
+  });
 }
 
 async function upsertChannel(chatId, title) {
