@@ -67,6 +67,8 @@ async function usdcBalance() {
   return Number(BigInt(d.result)) / 1e18;
 }
 
+const RESERVED_PAYMENT_AMOUNTS = new Set();
+
 async function uniquePaymentAmount(baseAmount) {
   const pendingOrders = await b44(`${PAY_API}?q=${encodeURIComponent(JSON.stringify({ status: "pending" }))}`, "GET");
   if (!pendingOrders || pendingOrders.error) return null;
@@ -80,7 +82,10 @@ async function uniquePaymentAmount(baseAmount) {
   for (let offset = 0; offset < 89; offset += 1) {
     const cents = 10 + ((start - 10 + offset) % 89);
     const amount = Number((Number(baseAmount) + cents / 100).toFixed(2));
-    if (!used.has(amount.toFixed(2))) return amount;
+    if (!used.has(amount.toFixed(2)) && !RESERVED_PAYMENT_AMOUNTS.has(amount.toFixed(2))) {
+      RESERVED_PAYMENT_AMOUNTS.add(amount.toFixed(2));
+      return amount;
+    }
   }
   return null;
 }
@@ -89,13 +94,17 @@ async function createOrder(chatId, product, baseAmount) {
   const amount = await uniquePaymentAmount(baseAmount);
   if (amount === null) return null;
   const latestBlock = await getLatestBlockNumber(RPC);
-  if (!latestBlock) return null;
+  if (!latestBlock) {
+    RESERVED_PAYMENT_AMOUNTS.delete(amount.toFixed(2));
+    return null;
+  }
   const createdBlock = (BigInt(latestBlock) + 1n).toString();
   const orderId = "NMK" + Date.now().toString(36).toUpperCase();
   const saved = await b44(PAY_API, "POST", {
     order_id: orderId, amount, created_block: createdBlock, last_checked_block: latestBlock,
     chat_id: String(chatId), product, status: "pending", currency: "USDC",
   });
+  RESERVED_PAYMENT_AMOUNTS.delete(amount.toFixed(2));
   if (!saved || saved.error || !saved.id) return null;
   return { orderId, amount };
 }
@@ -257,6 +266,7 @@ async function blueHole(url) {
   }
 }
 
+let LAST_PAYMENT_SCAN_BLOCK = null;
 const CLAIMED_PAYMENT_TXS = new Set();
 
 async function checkPayments() {
@@ -264,28 +274,33 @@ async function checkPayments() {
   if (!pendingOrderResponse || pendingOrderResponse.error) throw new Error("Could not read pending payment orders");
   const pendingOrders = Array.isArray(pendingOrderResponse) ? pendingOrderResponse : pendingOrderResponse.data || [];
   const paidOrderResponse = await b44(`${PAY_API}?q=${encodeURIComponent(JSON.stringify({ status: "paid" }))}&limit=1000`, "GET");
-  const paidOrders = Array.isArray(paidOrderResponse) ? paidOrderResponse : paidOrderResponse && paidOrderResponse.data ? paidOrderResponse.data : [];
+  if (!paidOrderResponse || paidOrderResponse.error) throw new Error("Could not read paid payment orders");
+  const paidOrders = Array.isArray(paidOrderResponse) ? paidOrderResponse : paidOrderResponse.data || [];
   const pendingInvoices = await store.pendingInvoices();
   const paidInvoiceHashes = await store.paidInvoiceTxHashes();
   const pending = [
-    ...pendingOrders.filter((item) => item.created_block).map((item) => ({ kind: "order", item, createdBlock: String(item.created_block), lastBlock: String(item.last_checked_block || (BigInt(item.created_block) - 1n)) })),
-    ...pendingInvoices.filter((item) => item.created_block).map((item) => ({ kind: "invoice", item, createdBlock: String(item.created_block), lastBlock: String(item.last_checked_block || (BigInt(item.created_block) - 1n)) })),
+    ...pendingOrders.filter((item) => item.created_block).map((item) => ({ kind: "order", item, createdBlock: String(item.created_block) })),
+    ...pendingInvoices.filter((item) => item.created_block).map((item) => ({ kind: "invoice", item, createdBlock: String(item.created_block) })),
   ];
   if (!pending.length) return;
 
   const latestBlock = await getLatestBlockNumber(RPC);
-  const minScanBlock = pending.reduce((min, row) => {
-    const created = BigInt(row.createdBlock);
-    const overlapStart = BigInt(row.lastBlock) > 30n ? BigInt(row.lastBlock) - 30n : 0n;
-    const scanStart = overlapStart > created ? overlapStart : created;
-    return min === null || scanStart < min ? scanStart : min;
+  const minCreatedBlock = pending.reduce((min, row) => {
+    const block = BigInt(row.createdBlock);
+    return min === null || block < min ? block : min;
   }, null);
-  if (minScanBlock === null || BigInt(latestBlock) < minScanBlock) return;
+  const overlapStart = LAST_PAYMENT_SCAN_BLOCK === null
+    ? minCreatedBlock
+    : (BigInt(LAST_PAYMENT_SCAN_BLOCK) > 30n ? BigInt(LAST_PAYMENT_SCAN_BLOCK) - 30n : 0n);
+  const fromBlock = overlapStart > minCreatedBlock ? overlapStart : minCreatedBlock;
+  if (BigInt(latestBlock) < fromBlock) return;
 
   const logs = await getTransferLogs({
     rpcUrl: RPC, tokenAddress: USDC_BSC, recipientAddress: PAY_ADDR,
-    fromBlock: minScanBlock.toString(), toBlock: latestBlock,
+    fromBlock: fromBlock.toString(), toBlock: latestBlock,
   });
+  LAST_PAYMENT_SCAN_BLOCK = latestBlock;
+
   const usedTx = new Set([
     ...paidOrders.map((item) => item.tx_ref).filter((value) => /^0x[0-9a-f]{64}$/i.test(String(value || ""))).map((value) => String(value).toLowerCase()),
     ...paidInvoiceHashes.map((value) => String(value).toLowerCase()),
@@ -298,39 +313,29 @@ async function checkPayments() {
       try { return BigInt(log.blockNumber) >= created; } catch { return false; }
     });
     const match = findMatchingTransfer(eligibleLogs, row.item.amount, latestBlock, 15, usedTx);
+    if (!match) continue;
+
+    usedTx.add(match.txHash);
+    CLAIMED_PAYMENT_TXS.add(match.txHash);
     let updateOk = false;
     if (row.kind === "order") {
-      const patch = { last_checked_block: latestBlock };
-      if (match) {
-        usedTx.add(match.txHash);
-        CLAIMED_PAYMENT_TXS.add(match.txHash);
-        patch.status = "paid";
-        patch.paid_at = new Date().toISOString();
-        patch.tx_ref = match.txHash;
-        patch.block_number = match.blockNumber;
-      }
-      const updated = await b44(`${PAY_API}/${row.item.id}`, "PUT", patch);
+      const updated = await b44(`${PAY_API}/${row.item.id}`, "PUT", {
+        status: "paid", paid_at: new Date().toISOString(), tx_ref: match.txHash,
+        block_number: match.blockNumber,
+      });
       updateOk = Boolean(updated && !updated.error);
-      if (match && !updateOk) CLAIMED_PAYMENT_TXS.delete(match.txHash);
-    } else if (match) {
-      usedTx.add(match.txHash);
-      CLAIMED_PAYMENT_TXS.add(match.txHash);
-      updateOk = await store.markInvoicePaid(row.item.code, match.txHash, match.blockNumber);
-      if (!updateOk) {
-        CLAIMED_PAYMENT_TXS.delete(match.txHash);
-        await store.updateInvoiceScanBlock(row.item.code, latestBlock);
-      }
     } else {
-      await store.updateInvoiceScanBlock(row.item.code, latestBlock);
+      updateOk = await store.markInvoicePaid(row.item.code, match.txHash, match.blockNumber);
     }
-
-    if (match && updateOk) {
-      const label = row.kind === "order" ? row.item.order_id : row.item.code;
-      await tg("sendMessage", {
-        chat_id: row.item.chat_id,
-        text: `تم تأكيد التحويل على الشبكة ✅\\n\\nالطلب: ${label}\\nالمبلغ: ${row.item.amount} USDC\\nرقم المعاملة: ${match.txHash}\\nبدأنا تسجيل الطلب للتنفيذ.`,
-      }).catch((error) => console.error("payment notification failed", error.message));
+    if (!updateOk) {
+      CLAIMED_PAYMENT_TXS.delete(match.txHash);
+      continue;
     }
+    const label = row.kind === "order" ? row.item.order_id : row.item.code;
+    await tg("sendMessage", {
+      chat_id: row.item.chat_id,
+      text: `تم تأكيد التحويل على الشبكة ✅\\n\\nالطلب: ${label}\\nالمبلغ: ${row.item.amount} USDC\\nرقم المعاملة: ${match.txHash}\\nبدأنا تسجيل الطلب للتنفيذ.`,
+    }).catch((error) => console.error("payment notification failed", error.message));
   }
 }
 
@@ -715,13 +720,15 @@ async function handleUpdate(u) {
     }
     const product = parts.slice(1).join(" ") || "N3mak service";
     const amount = await uniquePaymentAmount(usd);
-    const latestBlock = await getLatestBlockNumber(RPC);
+    const latestBlock = amount === null ? null : await getLatestBlockNumber(RPC);
     if (amount === null || !latestBlock) {
+      if (amount !== null) RESERVED_PAYMENT_AMOUNTS.delete(amount.toFixed(2));
       await tg("sendMessage", { chat_id: msg.chat.id, text: "تعذر إنشاء فاتورة فريدة الآن؛ حاول لاحقا." });
       return;
     }
     const createdBlock = (BigInt(latestBlock) + 1n).toString();
     const inv = await store.createInvoice(msg.chat.id, product, amount, 0, PAY_ADDR, createdBlock);
+    RESERVED_PAYMENT_AMOUNTS.delete(amount.toFixed(2));
     if (!inv) {
       await tg("sendMessage", { chat_id: msg.chat.id, text: "تعذر إنشاء الفاتورة الآن، حاول بعد دقيقة." });
       return;
