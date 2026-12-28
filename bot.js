@@ -1092,25 +1092,11 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === "GET" && req.url.startsWith("/status")) {
-    res.writeHead(200, { "content-type": "application/json" });
+    res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
     res.end(JSON.stringify({
-      durable: store.isReady(),
-      autonomy: "broadcast every 6h from Neon queue",
+      ok: true,
+      storage_ready: store.isReady(),
       self_pings: SELF_PINGS,
-      outlets: OUTLETS.length,
-      signals: await store.countSignals(),
-      watch: (await store.watchStats()).length,
-      outbox: await store.outboxStats(),
-      invoices: await store.invoiceStats(),
-      clients: await store.countClients(),
-      subscribers: (await store.listSubscribers()).length,
-      visits: await store.visitStats(),
-      keepalive: "self ping every 9 min",
-      channels_db: await store.listChannels(),
-      orders_db: await store.recentOrders(),
-      channels: STORE.channels || [],
-      orders: (STORE.orders || []).slice(-10),
-      base44_token_present: Boolean(BASE44_TOKEN),
       uptime_s: Math.round(process.uptime()),
     }));
     return;
