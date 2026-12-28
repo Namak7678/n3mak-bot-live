@@ -2,7 +2,7 @@
 // restart, so channel/order state must live in the database instead of a file.
 const { Pool } = require("pg");
 
-const { nextRetryDelay } = require("./db-retry");
+const { getDatabaseUrl, nextRetryDelay } = require("./db-retry");
 
 let pool = null;
 let ready = false;
@@ -24,7 +24,7 @@ function scheduleInitRetry(error) {
 }
 
 function init() {
-  const url = process.env.DATABASE_URL;
+  const url = getDatabaseUrl();
   if (!url) {
     console.error("DATABASE_URL missing; persistent store disabled");
     return;
