@@ -212,7 +212,7 @@ async function ensureInvoices() {
     paid_at TIMESTAMPTZ,
     created_block BIGINT,
     last_checked_block BIGINT,
-    tx_hash TEXT UNIQUE,
+    tx_hash TEXT,
     block_number BIGINT
   )`);
   await pool.query("ALTER TABLE invoices ADD COLUMN IF NOT EXISTS created_block BIGINT");
