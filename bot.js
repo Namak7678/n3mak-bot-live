@@ -325,7 +325,7 @@ async function checkPayments() {
         patch.tx_ref = match.txHash;
         patch.block_number = match.blockNumber;
       }
-      if (checkpointDue) patch.last_checked_block = latestBlock;
+      if (!match && checkpointDue) patch.last_checked_block = latestBlock;
       if (!Object.keys(patch).length) continue;
       const updated = await b44(`${PAY_API}/${row.item.id}`, "PUT", patch);
       updateOk = Boolean(updated && !updated.error);
