@@ -980,7 +980,6 @@ const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify(inv ? {
       code: inv.code, product: inv.product, amount: Number(inv.amount), currency: inv.currency,
       status: inv.status, created: inv.created, paid_at: inv.paid_at,
-      paypal: PAYPAL_ME,
     } : { error: "not found" }));
     return;
   }
@@ -1001,7 +1000,7 @@ const server = http.createServer(async (req, res) => {
     res.end(JSON.stringify({
       code: inv.code, product: inv.product, amount: Number(inv.amount), currency: inv.currency,
       status: inv.status, issued: inv.created, paid_at: inv.paid_at,
-      provider: "N3mak", pay_address: inv.address, paypal: PAYPAL_ME,
+      provider: "N3mak", pay_address: inv.address,
       terms: [
         "Scope is the item named above, delivered within the agreed working days.",
         "50 percent before the start of the work, 50 percent on delivery unless the invoice says otherwise.",
