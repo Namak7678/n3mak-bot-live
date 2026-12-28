@@ -583,7 +583,7 @@ async function handleUpdate(u) {
       }
       await tg("sendMessage", {
         chat_id: chatId,
-        text: `عرض سعر جاهز: ${o.orderId}\\n\\n${tier.name}\\nرسوم الإعداد: ${tier.usd} دولار + 200 دولار شهريا صيانة\\nدفعة البدء الآن (50%): ${o.amount} USDC\\nالمتبقي عند التسليم (50%).\\nمدة التسليم: ${tier.days} أيام عمل\\n\\nأرسل ${o.amount} USDC على شبكة BNB Smart Chain إلى:\\n${PAY_ADDR}\\n\\nيتحقق البوت من التحويل على الشبكة قبل تأكيد الطلب.`,
+        text: `عرض سعر جاهز: ${o.orderId}\n\n${tier.name}\nرسوم الإعداد: ${tier.usd} دولار + 200 دولار شهريا صيانة\nدفعة البدء الآن (50%): ${o.amount} USDC\nالمتبقي عند التسليم (50%).\nمدة التسليم: ${tier.days} أيام عمل\n\nأرسل ${o.amount} USDC على شبكة BNB Smart Chain إلى:\n${PAY_ADDR}\n\nيتحقق البوت من التحويل على الشبكة قبل تأكيد الطلب.`,
         reply_markup: { inline_keyboard: [[{ text: "رمز QR للعنوان", url: `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${PAY_ADDR}` }]] },
       });
       return;
@@ -866,7 +866,7 @@ async function handleUpdate(u) {
     }
     await tg("sendMessage", {
       chat_id: msg.chat.id,
-      text: `طلبك جاهز: ${o.orderId}\\nالمنتج: ${product}\\n\\n${item ? "المبلغ الإجمالي مع الشحن" : "دفعة البدء (50% من رسوم الإعداد)"}: ${o.amount} USDC\\nأرسل المبلغ على شبكة BNB Smart Chain إلى:\\n${PAY_ADDR}\\n\\nUSDC على BSC فقط. لن يتأكد الطلب إلا بعد مطابقة التحويل على الشبكة.`,
+      text: `طلبك جاهز: ${o.orderId}\nالمنتج: ${product}\n\n${item ? "المبلغ الإجمالي مع الشحن" : "دفعة البدء (50% من رسوم الإعداد)"}: ${o.amount} USDC\nأرسل المبلغ على شبكة BNB Smart Chain إلى:\n${PAY_ADDR}\n\nUSDC على BSC فقط. لن يتأكد الطلب إلا بعد مطابقة التحويل على الشبكة.`,
       reply_markup: { inline_keyboard: [[{ text: "رمز QR", url: `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${PAY_ADDR}` }]] },
     });
     return;
