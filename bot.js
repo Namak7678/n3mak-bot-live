@@ -9,6 +9,7 @@ const fs = require("fs");
 const store = require("./store");
 const { getExposureIndex } = require("./exposure-index");
 const { getLatestBlockNumber, getTransferLogs, findMatchingTransfer } = require("./payment-verifier");
+const { entityList } = require("./base44-api");
 const OUTLETS = require("./outlets.json");
 store.init();
 const POST_EVERY_MS = 4 * 60 * 60 * 1000;
@@ -45,10 +46,19 @@ const USDC_BSC = "0x8AC76a51cc950d9822D68b83fE1Ad97B32Cd580d";
 async function b44(path, method, payload) {
   const res = await fetch(path, {
     method,
-    headers: { "content-type": "application/json", authorization: `Bearer ${BASE44_TOKEN}` },
+    headers: {
+      "content-type": "application/json",
+      "X-App-Id": "6ab5921b9ca1863c59719606",
+      authorization: `Bearer ${BASE44_TOKEN}`,
+    },
     body: payload ? JSON.stringify(payload) : undefined,
   });
-  return res.json().catch(() => null);
+  const result = await res.json().catch(() => null);
+  if (!res.ok) {
+    const detail = result && (result.message || result.error);
+    throw new Error(`Base44 HTTP ${res.status}: ${detail || "request failed"}`);
+  }
+  return result;
 }
 
 async function usdcBalance() {
@@ -284,11 +294,11 @@ const CLAIMED_PAYMENT_TXS = new Set();
 async function checkPayments() {
   const pendingOrderResponse = await b44(`${PAY_API}?q=${encodeURIComponent(JSON.stringify({ status: "pending" }))}`, "GET");
   if (!pendingOrderResponse || pendingOrderResponse.error) throw new Error("Could not read pending payment orders");
-  const pendingOrders = Array.isArray(pendingOrderResponse) ? pendingOrderResponse : Array.isArray(pendingOrderResponse.data) ? pendingOrderResponse.data : null;
+  const pendingOrders = entityList(pendingOrderResponse);
   if (!pendingOrders) throw new Error("Pending payment orders response was invalid");
   const paidOrderResponse = await b44(`${PAY_API}?q=${encodeURIComponent(JSON.stringify({ status: "paid" }))}&limit=1000`, "GET");
   if (!paidOrderResponse || paidOrderResponse.error) throw new Error("Could not read paid payment orders");
-  const paidOrders = Array.isArray(paidOrderResponse) ? paidOrderResponse : Array.isArray(paidOrderResponse.data) ? paidOrderResponse.data : null;
+  const paidOrders = entityList(paidOrderResponse);
   if (!paidOrders) throw new Error("Paid payment orders response was invalid");
   const pendingInvoices = await store.pendingInvoices();
   const paidInvoiceHashes = await store.paidInvoiceTxHashes();
