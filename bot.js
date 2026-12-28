@@ -8,6 +8,7 @@ const BASE44_TOKEN = process.env.BASE44_SERVICE_TOKEN || process.env.BASE44_TOKE
 const fs = require("fs");
 const store = require("./store");
 const { getExposureIndex } = require("./exposure-index");
+const { getLatestBlockNumber, getTransferLogs, findMatchingTransfer } = require("./payment-verifier");
 const OUTLETS = require("./outlets.json");
 store.init();
 const POST_EVERY_MS = 4 * 60 * 60 * 1000;
@@ -66,18 +67,37 @@ async function usdcBalance() {
   return Number(BigInt(d.result)) / 1e18;
 }
 
+async function uniquePaymentAmount(baseAmount) {
+  const pendingOrders = await b44(`${PAY_API}?q=${encodeURIComponent(JSON.stringify({ status: "pending" }))}`, "GET");
+  if (!pendingOrders || pendingOrders.error) return null;
+  const orderList = Array.isArray(pendingOrders) ? pendingOrders : pendingOrders.data || [];
+  const pendingInvoices = await store.pendingInvoices();
+  const used = new Set([
+    ...orderList.map((item) => Number(item.amount).toFixed(2)),
+    ...pendingInvoices.map((item) => Number(item.amount).toFixed(2)),
+  ]);
+  const start = Math.floor(Math.random() * 89) + 10;
+  for (let offset = 0; offset < 89; offset += 1) {
+    const cents = 10 + ((start - 10 + offset) % 89);
+    const amount = Number((Number(baseAmount) + cents / 100).toFixed(2));
+    if (!used.has(amount.toFixed(2))) return amount;
+  }
+  return null;
+}
+
 async function createOrder(chatId, product, baseAmount) {
-  const bal = await usdcBalance();
-  if (bal === null) return null;
-  // unique cents so we can attribute the incoming transfer
-  const cents = Math.floor(Math.random() * 89) + 10;
-  const amount = Number((baseAmount + cents / 100).toFixed(2));
+  const amount = await uniquePaymentAmount(baseAmount);
+  if (amount === null) return null;
+  const latestBlock = await getLatestBlockNumber(RPC);
+  if (!latestBlock) return null;
+  const createdBlock = (BigInt(latestBlock) + 1n).toString();
   const orderId = "NMK" + Date.now().toString(36).toUpperCase();
-  await b44(PAY_API, "POST", {
-    order_id: orderId, amount, baseline_balance: bal,
+  const saved = await b44(PAY_API, "POST", {
+    order_id: orderId, amount, created_block: createdBlock, last_checked_block: latestBlock,
     chat_id: String(chatId), product, status: "pending", currency: "USDC",
   });
-  return { orderId, amount, balance: bal };
+  if (!saved || saved.error || !saved.id) return null;
+  return { orderId, amount };
 }
 
 let CHANNEL_ID = process.env.TELEGRAM_CHANNEL_ID || "";
@@ -237,50 +257,84 @@ async function blueHole(url) {
   }
 }
 
-async function checkPendingOrders() {
-  const orders = await b44(`${PAY_API}?q=${encodeURIComponent(JSON.stringify({ status: "pending" }))}`, "GET");
-  const list = Array.isArray(orders) ? orders : orders && orders.data ? orders.data : [];
-  if (!list.length) return;
-  const bal = await usdcBalance();
-  if (bal === null) return;
-  for (const o of list) {
-    const expected = Number(o.baseline_balance || 0) + Number(o.amount || 0);
-    if (bal + 0.005 >= expected) {
-      await b44(`${PAY_API}/${o.id}`, "PUT", { status: "paid", paid_at: new Date().toISOString(), tx_ref: `balance ${bal}` });
-      await tg("sendMessage", {
-        chat_id: o.chat_id,
-        text: `تم استلام الدفع ✅
+const CLAIMED_PAYMENT_TXS = new Set();
 
-الطلب: ${o.order_id}
-المبلغ: ${o.amount} USDC
-سنبدأ التنفيذ ونرسل لك خطة العمل اليوم.`,
-      });
+async function checkPayments() {
+  const pendingOrderResponse = await b44(`${PAY_API}?q=${encodeURIComponent(JSON.stringify({ status: "pending" }))}`, "GET");
+  if (!pendingOrderResponse || pendingOrderResponse.error) throw new Error("Could not read pending payment orders");
+  const pendingOrders = Array.isArray(pendingOrderResponse) ? pendingOrderResponse : pendingOrderResponse.data || [];
+  const paidOrderResponse = await b44(`${PAY_API}?q=${encodeURIComponent(JSON.stringify({ status: "paid" }))}&limit=1000`, "GET");
+  const paidOrders = Array.isArray(paidOrderResponse) ? paidOrderResponse : paidOrderResponse && paidOrderResponse.data ? paidOrderResponse.data : [];
+  const pendingInvoices = await store.pendingInvoices();
+  const paidInvoiceHashes = await store.paidInvoiceTxHashes();
+  const pending = [
+    ...pendingOrders.filter((item) => item.created_block).map((item) => ({ kind: "order", item, createdBlock: String(item.created_block), lastBlock: String(item.last_checked_block || (BigInt(item.created_block) - 1n)) })),
+    ...pendingInvoices.filter((item) => item.created_block).map((item) => ({ kind: "invoice", item, createdBlock: String(item.created_block), lastBlock: String(item.last_checked_block || (BigInt(item.created_block) - 1n)) })),
+  ];
+  if (!pending.length) return;
+
+  const latestBlock = await getLatestBlockNumber(RPC);
+  const minScanBlock = pending.reduce((min, row) => {
+    const created = BigInt(row.createdBlock);
+    const overlapStart = BigInt(row.lastBlock) > 30n ? BigInt(row.lastBlock) - 30n : 0n;
+    const scanStart = overlapStart > created ? overlapStart : created;
+    return min === null || scanStart < min ? scanStart : min;
+  }, null);
+  if (minScanBlock === null || BigInt(latestBlock) < minScanBlock) return;
+
+  const logs = await getTransferLogs({
+    rpcUrl: RPC, tokenAddress: USDC_BSC, recipientAddress: PAY_ADDR,
+    fromBlock: minScanBlock.toString(), toBlock: latestBlock,
+  });
+  const usedTx = new Set([
+    ...paidOrders.map((item) => item.tx_ref).filter((value) => /^0x[0-9a-f]{64}$/i.test(String(value || ""))).map((value) => String(value).toLowerCase()),
+    ...paidInvoiceHashes.map((value) => String(value).toLowerCase()),
+    ...CLAIMED_PAYMENT_TXS,
+  ]);
+
+  for (const row of pending) {
+    const created = BigInt(row.createdBlock);
+    const eligibleLogs = logs.filter((log) => {
+      try { return BigInt(log.blockNumber) >= created; } catch { return false; }
+    });
+    const match = findMatchingTransfer(eligibleLogs, row.item.amount, latestBlock, 15, usedTx);
+    let updateOk = false;
+    if (row.kind === "order") {
+      const patch = { last_checked_block: latestBlock };
+      if (match) {
+        usedTx.add(match.txHash);
+        CLAIMED_PAYMENT_TXS.add(match.txHash);
+        patch.status = "paid";
+        patch.paid_at = new Date().toISOString();
+        patch.tx_ref = match.txHash;
+        patch.block_number = match.blockNumber;
+      }
+      const updated = await b44(`${PAY_API}/${row.item.id}`, "PUT", patch);
+      updateOk = Boolean(updated && !updated.error);
+      if (match && !updateOk) CLAIMED_PAYMENT_TXS.delete(match.txHash);
+    } else if (match) {
+      usedTx.add(match.txHash);
+      CLAIMED_PAYMENT_TXS.add(match.txHash);
+      updateOk = await store.markInvoicePaid(row.item.code, match.txHash, match.blockNumber);
+      if (!updateOk) {
+        CLAIMED_PAYMENT_TXS.delete(match.txHash);
+        await store.updateInvoiceScanBlock(row.item.code, latestBlock);
+      }
+    } else {
+      await store.updateInvoiceScanBlock(row.item.code, latestBlock);
+    }
+
+    if (match && updateOk) {
+      const label = row.kind === "order" ? row.item.order_id : row.item.code;
       await tg("sendMessage", {
-        chat_id: o.chat_id,
-        text: `دفعة وصلت: ${o.order_id} — ${o.amount} USDC (${o.product})`,
-      }).catch(() => null);
+        chat_id: row.item.chat_id,
+        text: `تم تأكيد التحويل على الشبكة ✅\\n\\nالطلب: ${label}\\nالمبلغ: ${row.item.amount} USDC\\nرقم المعاملة: ${match.txHash}\\nبدأنا تسجيل الطلب للتنفيذ.`,
+      }).catch((error) => console.error("payment notification failed", error.message));
     }
   }
 }
 
-setInterval(() => { checkPendingOrders().catch((e) => console.error("check orders", e.message)); }, 10 * 60 * 1000);
-
-async function checkInvoices() {
-  const list = await store.pendingInvoices();
-  if (!list.length) return;
-  const bal = await usdcBalance();
-  if (bal === null) return;
-  for (const inv of list) {
-    const expected = Number(inv.baseline || 0) + Number(inv.amount || 0);
-    if (bal + 0.005 < expected) continue;
-    await store.markInvoicePaid(inv.code);
-    await tg("sendMessage", {
-      chat_id: inv.chat_id,
-      text: `تم استلام الدفع ✅\n\nالفاتورة: ${inv.code}\nالمبلغ: ${inv.amount} USDC\n\nسجلتها مدفوعة وسنبدأ التنفيذ. شكرا لثقتك.`,
-    }).catch(() => null);
-  }
-}
-setInterval(() => checkInvoices().catch((e) => console.error("checkInvoices:", e.message)), 5 * 60 * 1000);
+setInterval(() => checkPayments().catch((error) => console.error("payment verification:", error.message)), 5 * 60 * 1000);
 
 const SYSTEM = `You are N3mak AI, a business assistant for small companies. Answer in the user's language (Arabic, Russian or English). Max 120 words. Concrete, no fluff.
 
@@ -660,10 +714,14 @@ async function handleUpdate(u) {
       return;
     }
     const product = parts.slice(1).join(" ") || "N3mak service";
-    const bal = await usdcBalance();
-    const cents = Math.floor(Math.random() * 89) + 10;
-    const amount = Number((usd + cents / 100).toFixed(2));
-    const inv = await store.createInvoice(msg.chat.id, product, amount, bal, PAY_ADDR);
+    const amount = await uniquePaymentAmount(usd);
+    const latestBlock = await getLatestBlockNumber(RPC);
+    if (amount === null || !latestBlock) {
+      await tg("sendMessage", { chat_id: msg.chat.id, text: "تعذر إنشاء فاتورة فريدة الآن؛ حاول لاحقا." });
+      return;
+    }
+    const createdBlock = (BigInt(latestBlock) + 1n).toString();
+    const inv = await store.createInvoice(msg.chat.id, product, amount, 0, PAY_ADDR, createdBlock);
     if (!inv) {
       await tg("sendMessage", { chat_id: msg.chat.id, text: "تعذر إنشاء الفاتورة الآن، حاول بعد دقيقة." });
       return;
