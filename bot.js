@@ -1,6 +1,7 @@
 // N3mak Telegram bot — sells a digital product + subscriptions with Telegram Stars.
 // Webhook mode for Render free tier. Node 20 built-ins only.
 const http = require("http");
+const crypto = require("crypto");
 
 const TOKEN = process.env.TELEGRAM_BOT_TOKEN;
 const BASE44_TOKEN = process.env.BASE44_SERVICE_TOKEN || process.env.BASE44_TOKEN || process.env.BASE44_KEY || "";
@@ -391,7 +392,12 @@ async function tg(method, payload) {
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload || {}),
   });
-  return res.json().catch(() => ({}));
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data || data.ok !== true) {
+    const description = data && data.description ? data.description : `HTTP ${res.status}`;
+    throw new Error(`Telegram ${method} rejected: ${description}`);
+  }
+  return data;
 }
 
 function mainKeyboard() {
@@ -836,17 +842,27 @@ async function handleUpdate(u) {
 // Self-healing: make sure Telegram always has our webhook (it silently disappears
 // when a deploy is slow, and then the bot stops receiving any message).
 const WEBHOOK_URL = process.env.WEBHOOK_URL || "https://n3mak-bot-n7dx.onrender.com/webhook";
+const WEBHOOK_SECRET = process.env.TELEGRAM_WEBHOOK_SECRET || "";
 
 async function ensureWebhook() {
   try {
-    const info = await fetch(`${API}/getWebhookInfo`).then((r) => r.json());
-    const current = info && info.result && info.result.url;
-    if (current === WEBHOOK_URL) return;
-    await tg("setWebhook", {
+    const response = await fetch(`${API}/getWebhookInfo`);
+    const info = await response.json().catch(() => ({}));
+    if (!response.ok || !info || info.ok !== true) {
+      throw new Error((info && info.description) || `getWebhookInfo HTTP ${response.status}`);
+    }
+    const current = info.result && info.result.url;
+    // Re-assert setWebhook when a secret is configured: getWebhookInfo does not
+    // expose the configured secret, so URL equality alone cannot prove it matches.
+    if (current === WEBHOOK_URL && !WEBHOOK_SECRET) return;
+    const payload = {
       url: WEBHOOK_URL,
       allowed_updates: ["message", "edited_message", "channel_post", "edited_channel_post", "callback_query", "pre_checkout_query", "my_chat_member", "chat_member"],
-    });
-    console.log("webhook repaired:", WEBHOOK_URL);
+    };
+    if (WEBHOOK_SECRET) payload.secret_token = WEBHOOK_SECRET;
+    const result = await tg("setWebhook", payload);
+    if (!result || result.ok !== true) throw new Error("Telegram did not confirm setWebhook");
+    console.log("webhook repaired and confirmed:", WEBHOOK_URL);
   } catch (e) {
     console.error("webhook check failed", e.message);
   }
@@ -1007,13 +1023,33 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === "POST" && req.url === "/webhook") {
+    if (WEBHOOK_SECRET) {
+      const supplied = Buffer.from(String(req.headers["x-telegram-bot-api-secret-token"] || ""));
+      const expected = Buffer.from(WEBHOOK_SECRET);
+      if (supplied.length !== expected.length || !crypto.timingSafeEqual(supplied, expected)) {
+        res.writeHead(403).end("forbidden");
+        return;
+      }
+    }
     let body = "";
-    req.on("data", (c) => (body += c));
+    let tooLarge = false;
+    req.on("data", (chunk) => {
+      if (tooLarge) return;
+      body += chunk;
+      if (Buffer.byteLength(body, "utf8") > 1024 * 1024) {
+        tooLarge = true;
+        res.writeHead(413).end("payload too large");
+        req.destroy();
+      }
+    });
     req.on("end", async () => {
-      res.writeHead(200).end("ok");
+      if (tooLarge) return;
       try {
-        await handleUpdate(JSON.parse(body || "{}"));
+        const update = JSON.parse(body || "{}");
+        res.writeHead(200).end("ok");
+        await handleUpdate(update);
       } catch (e) {
+        if (!res.headersSent) res.writeHead(400).end("bad request");
         console.error("update failed", e.message);
       }
     });
