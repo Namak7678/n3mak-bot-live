@@ -72,7 +72,7 @@ const RESERVED_PAYMENT_AMOUNTS = new Set();
 async function uniquePaymentAmount(baseAmount) {
   const pendingOrders = await b44(`${PAY_API}?q=${encodeURIComponent(JSON.stringify({ status: "pending" }))}`, "GET");
   if (!pendingOrders || pendingOrders.error) return null;
-  const orderList = Array.isArray(pendingOrders) ? pendingOrders : pendingOrders.data || [];
+  const orderList = Array.isArray(pendingOrders) ? pendingOrders : Array.isArray(pendingOrders.data) ? pendingOrders.data : [];
   const pendingInvoices = await store.pendingInvoices();
   const used = new Set([
     ...orderList.map((item) => Number(item.amount).toFixed(2)),
@@ -272,10 +272,12 @@ const CLAIMED_PAYMENT_TXS = new Set();
 async function checkPayments() {
   const pendingOrderResponse = await b44(`${PAY_API}?q=${encodeURIComponent(JSON.stringify({ status: "pending" }))}`, "GET");
   if (!pendingOrderResponse || pendingOrderResponse.error) throw new Error("Could not read pending payment orders");
-  const pendingOrders = Array.isArray(pendingOrderResponse) ? pendingOrderResponse : pendingOrderResponse.data || [];
+  const pendingOrders = Array.isArray(pendingOrderResponse) ? pendingOrderResponse : Array.isArray(pendingOrderResponse.data) ? pendingOrderResponse.data : null;
+  if (!pendingOrders) throw new Error("Pending payment orders response was invalid");
   const paidOrderResponse = await b44(`${PAY_API}?q=${encodeURIComponent(JSON.stringify({ status: "paid" }))}&limit=1000`, "GET");
   if (!paidOrderResponse || paidOrderResponse.error) throw new Error("Could not read paid payment orders");
-  const paidOrders = Array.isArray(paidOrderResponse) ? paidOrderResponse : paidOrderResponse.data || [];
+  const paidOrders = Array.isArray(paidOrderResponse) ? paidOrderResponse : Array.isArray(paidOrderResponse.data) ? paidOrderResponse.data : null;
+  if (!paidOrders) throw new Error("Paid payment orders response was invalid");
   const pendingInvoices = await store.pendingInvoices();
   const paidInvoiceHashes = await store.paidInvoiceTxHashes();
   const pending = [
@@ -551,7 +553,8 @@ async function handleUpdate(u) {
       const tier = TIERS[key];
       await tg("answerCallbackQuery", { callback_query_id: cb.id });
       if (!tier) return;
-      const o = await createOrder(chatId, `${tier.name} — setup (${tier.days} days)`, tier.usd);
+      const deposit = Number((tier.usd / 2).toFixed(2));
+      const o = await createOrder(chatId, `${tier.name} — 50% setup deposit`, deposit);
       if (!o) {
         await tg("sendMessage", { chat_id: chatId, text: "تعذر إنشاء الطلب الآن، حاول بعد دقيقة." });
         return;
@@ -832,8 +835,8 @@ async function handleUpdate(u) {
       await tg("sendMessage", { chat_id: msg.chat.id, text: "المنتج غير موجود. اكتب /shop لعرض القائمة." });
       return;
     }
-    const product = item ? `${item.ar} ${item.size}` : "Customer support assistant — setup";
-    const base = item ? usd(item.sar + 25) : 1500;
+    const product = item ? `${item.ar} ${item.size}` : "Customer support assistant — 50% setup deposit";
+    const base = item ? usd(item.sar + 25) : 750;
     const o = await createOrder(msg.chat.id, product, base);
     if (!o) {
       await tg("sendMessage", { chat_id: msg.chat.id, text: "تعذر إنشاء الطلب الآن، حاول بعد دقيقة." });
