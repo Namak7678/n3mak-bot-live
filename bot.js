@@ -7,6 +7,7 @@ const TOKEN = process.env.TELEGRAM_BOT_TOKEN;
 const BASE44_TOKEN = process.env.BASE44_SERVICE_TOKEN || process.env.BASE44_TOKEN || process.env.BASE44_KEY || "";
 const fs = require("fs");
 const store = require("./store");
+const { getExposureIndex } = require("./exposure-index");
 const OUTLETS = require("./outlets.json");
 store.init();
 const POST_EVERY_MS = 4 * 60 * 60 * 1000;
@@ -690,12 +691,17 @@ async function handleUpdate(u) {
   }
 
   if (text.startsWith("/index")) {
-    const idx = await store.exposureIndex();
-    if (!idx.length) { await tg("sendMessage", { chat_id: msg.chat.id, text: "المؤشر قيد الحساب، اكتب /index بعد دقائق." }); return; }
+    const result = await getExposureIndex(await store.exposureIndex());
+    const idx = result.countries;
+    if (!idx.length) {
+      await tg("sendMessage", { chat_id: msg.chat.id, text: "المؤشر غير متاح مؤقتا؛ تعذر الوصول إلى قاعدة البيانات والنسخة المنشورة." });
+      return;
+    }
     const top = idx.slice(0, 12).map((x, i) => `${i + 1}. ${x.country} — ${x.index}/100 (${x.victims} حالة، ${x.level})`).join("\n");
+    const freshness = result.stale ? `\n\nتنبيه: نسخة احتياطية قديمة؛ آخر تحديث: ${result.updated || "غير معروف"}.` : "";
     await tg("sendMessage", {
       chat_id: msg.chat.id,
-      text: `مؤشر التعرض N3mak\n\n${top}\n\nشارة قابلة للتضمين:\nhttps://n3mak-bot-n7dx.onrender.com/badge/${idx[0].country}.svg\nاللوحة: https://namak7678.github.io/n3mak-radar/`,
+      text: `مؤشر التعرض N3mak\n\n${top}${freshness}\n\nشارة قابلة للتضمين:\nhttps://n3mak-bot-n7dx.onrender.com/badge/${idx[0].country}.svg\nاللوحة: https://namak7678.github.io/n3mak-radar/`,
     });
     return;
   }
@@ -920,16 +926,16 @@ const server = http.createServer(async (req, res) => {
   }
 
   if (req.method === "GET" && req.url.startsWith("/api/index")) {
-    const idx = await store.exposureIndex();
+    const index = await getExposureIndex(await store.exposureIndex());
     res.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": "*" });
-    res.end(JSON.stringify({ updated: new Date().toISOString(), countries: idx.slice(0, 60) }));
+    res.end(JSON.stringify(index));
     return;
   }
 
   if (req.method === "GET" && req.url.startsWith("/badge/")) {
     const cc = (req.url.split("/")[2] || "").split(".")[0].toUpperCase().slice(0, 2);
-    const idx = await store.exposureIndex();
-    const row = idx.find((x) => x.country === cc);
+    const index = await getExposureIndex(await store.exposureIndex());
+    const row = index.countries.find((x) => x.country === cc);
     const value = row ? `${row.index}/100 ${row.level}` : "no data";
     const color = !row ? "#555" : row.level === "critical" ? "#e11d48" : row.level === "elevated" ? "#f59e0b" : "#22d3ee";
     const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="230" height="26" role="img" aria-label="N3mak exposure ${cc}">
