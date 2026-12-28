@@ -72,8 +72,10 @@ const RESERVED_PAYMENT_AMOUNTS = new Set();
 async function uniquePaymentAmount(baseAmount) {
   const pendingOrders = await b44(`${PAY_API}?q=${encodeURIComponent(JSON.stringify({ status: "pending" }))}`, "GET");
   if (!pendingOrders || pendingOrders.error) return null;
-  const orderList = Array.isArray(pendingOrders) ? pendingOrders : Array.isArray(pendingOrders.data) ? pendingOrders.data : [];
-  const pendingInvoices = await store.pendingInvoices();
+  const orderList = Array.isArray(pendingOrders) ? pendingOrders : Array.isArray(pendingOrders.data) ? pendingOrders.data : null;
+  if (!orderList) return null;
+  const invoiceRows = await store.pendingInvoices();
+  const pendingInvoices = Array.isArray(invoiceRows) ? invoiceRows : [];
   const used = new Set([
     ...orderList.map((item) => Number(item.amount).toFixed(2)),
     ...pendingInvoices.map((item) => Number(item.amount).toFixed(2)),
@@ -93,17 +95,29 @@ async function uniquePaymentAmount(baseAmount) {
 async function createOrder(chatId, product, baseAmount) {
   const amount = await uniquePaymentAmount(baseAmount);
   if (amount === null) return null;
-  const latestBlock = await getLatestBlockNumber(RPC);
+  let latestBlock;
+  try {
+    latestBlock = await getLatestBlockNumber(RPC);
+  } catch (error) {
+    RESERVED_PAYMENT_AMOUNTS.delete(amount.toFixed(2));
+    throw error;
+  }
   if (!latestBlock) {
     RESERVED_PAYMENT_AMOUNTS.delete(amount.toFixed(2));
     return null;
   }
   const createdBlock = (BigInt(latestBlock) + 1n).toString();
   const orderId = "NMK" + Date.now().toString(36).toUpperCase();
-  const saved = await b44(PAY_API, "POST", {
-    order_id: orderId, amount, created_block: createdBlock, last_checked_block: latestBlock,
-    chat_id: String(chatId), product, status: "pending", currency: "USDC",
-  });
+  let saved;
+  try {
+    saved = await b44(PAY_API, "POST", {
+      order_id: orderId, amount, created_block: createdBlock, last_checked_block: latestBlock,
+      chat_id: String(chatId), product, status: "pending", currency: "USDC",
+    });
+  } catch (error) {
+    RESERVED_PAYMENT_AMOUNTS.delete(amount.toFixed(2));
+    throw error;
+  }
   RESERVED_PAYMENT_AMOUNTS.delete(amount.toFixed(2));
   if (!saved || saved.error || !saved.id) return null;
   return { orderId, amount };
@@ -569,7 +583,7 @@ async function handleUpdate(u) {
       }
       await tg("sendMessage", {
         chat_id: chatId,
-        text: `عرض سعر جاهز: ${o.orderId}\n\n${tier.name}\nالإعداد: ${tier.usd} دولار + 200 دولار شهريا صيانة\nالتسليم: ${tier.days} أيام عمل\n\nأرسل ${o.amount} USDC على شبكة BNB Smart Chain إلى:\n${PAY_ADDR}\n\n50% مقدما و50% عند التسليم. البوت يتحقق آليا من وصول المبلغ.`,
+        text: `عرض سعر جاهز: ${o.orderId}\\n\\n${tier.name}\\nرسوم الإعداد: ${tier.usd} دولار + 200 دولار شهريا صيانة\\nدفعة البدء الآن (50%): ${o.amount} USDC\\nالمتبقي عند التسليم (50%).\\nمدة التسليم: ${tier.days} أيام عمل\\n\\nأرسل ${o.amount} USDC على شبكة BNB Smart Chain إلى:\\n${PAY_ADDR}\\n\\nيتحقق البوت من التحويل على الشبكة قبل تأكيد الطلب.`,
         reply_markup: { inline_keyboard: [[{ text: "رمز QR للعنوان", url: `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${PAY_ADDR}` }]] },
       });
       return;
@@ -852,7 +866,7 @@ async function handleUpdate(u) {
     }
     await tg("sendMessage", {
       chat_id: msg.chat.id,
-      text: `طلبك جاهز: ${o.orderId}\nالمنتج: ${product}\n\nأرسل ${o.amount} USDC على شبكة BNB Smart Chain إلى:\n${PAY_ADDR}\n\nUSDC على BSC فقط. البوت يتحقق تلقائيا ويبلغك عند وصول المبلغ.`,
+      text: `طلبك جاهز: ${o.orderId}\\nالمنتج: ${product}\\n\\n${item ? "المبلغ الإجمالي مع الشحن" : "دفعة البدء (50% من رسوم الإعداد)"}: ${o.amount} USDC\\nأرسل المبلغ على شبكة BNB Smart Chain إلى:\\n${PAY_ADDR}\\n\\nUSDC على BSC فقط. لن يتأكد الطلب إلا بعد مطابقة التحويل على الشبكة.`,
       reply_markup: { inline_keyboard: [[{ text: "رمز QR", url: `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${PAY_ADDR}` }]] },
     });
     return;
