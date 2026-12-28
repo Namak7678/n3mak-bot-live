@@ -14,7 +14,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          URL="https://n3mak-bot-n7dx.onrender.com/health"
+          URL="https://n3mak-bot-n7dx.onrender.com/status"
           for attempt in 1 2 3 4; do
             if curl --fail --silent --show-error --max-time 25 "$URL"; then
               echo
