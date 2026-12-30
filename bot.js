@@ -7,6 +7,7 @@ const TOKEN = process.env.TELEGRAM_BOT_TOKEN;
 const BASE44_TOKEN = process.env.BASE44_SERVICE_TOKEN || process.env.BASE44_TOKEN || process.env.BASE44_KEY || "";
 const fs = require("fs");
 const store = require("./store");
+const { createWebhookSupervisor } = require("./webhook-supervisor");
 const { getExposureIndex } = require("./exposure-index");
 const { getLatestBlockNumber, getTransferLogs, findMatchingTransfer } = require("./payment-verifier");
 const { loadOptionalOrders, createLocalPaymentInvoice } = require("./payment-orders");
@@ -439,6 +440,7 @@ async function tg(method, payload) {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload || {}),
+    signal: AbortSignal.timeout(20000),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data || data.ok !== true) {
@@ -906,33 +908,40 @@ const WEBHOOK_URL = process.env.WEBHOOK_URL || "https://n3mak-bot-n7dx.onrender.
 const WEBHOOK_SECRET = process.env.TELEGRAM_WEBHOOK_SECRET || "";
 
 async function ensureWebhook() {
-  try {
-    const response = await fetch(`${API}/getWebhookInfo`);
-    const info = await response.json().catch(() => ({}));
-    if (!response.ok || !info || info.ok !== true) {
-      throw new Error((info && info.description) || `getWebhookInfo HTTP ${response.status}`);
-    }
-    const current = info.result && info.result.url;
-    // Re-assert setWebhook when a secret is configured: getWebhookInfo does not
-    // expose the configured secret, so URL equality alone cannot prove it matches.
-    if (current === WEBHOOK_URL && !WEBHOOK_SECRET) return;
-    const payload = {
-      url: WEBHOOK_URL,
-      allowed_updates: ["message", "edited_message", "channel_post", "edited_channel_post", "callback_query", "pre_checkout_query", "my_chat_member", "chat_member"],
-    };
-    if (WEBHOOK_SECRET) payload.secret_token = WEBHOOK_SECRET;
-    const result = await tg("setWebhook", payload);
-    if (!result || result.ok !== true) throw new Error("Telegram did not confirm setWebhook");
-    console.log("webhook repaired and confirmed:", WEBHOOK_URL);
-  } catch (e) {
-    console.error("webhook check failed", e.message);
+  const response = await fetch(`${API}/getWebhookInfo`, { signal: AbortSignal.timeout(15000) });
+  const info = await response.json().catch(() => ({}));
+  if (!response.ok || !info || info.ok !== true) {
+    throw new Error((info && info.description) || `getWebhookInfo HTTP ${response.status}`);
   }
+  const current = info.result && info.result.url;
+  // Re-assert setWebhook when a secret is configured: getWebhookInfo does not
+  // expose the configured secret, so URL equality alone cannot prove it matches.
+  if (current === WEBHOOK_URL && !WEBHOOK_SECRET) return;
+  const payload = {
+    url: WEBHOOK_URL,
+    allowed_updates: ["message", "edited_message", "channel_post", "edited_channel_post", "callback_query", "pre_checkout_query", "my_chat_member", "chat_member"],
+  };
+  if (WEBHOOK_SECRET) payload.secret_token = WEBHOOK_SECRET;
+  const result = await tg("setWebhook", payload);
+  if (!result || result.ok !== true) throw new Error("Telegram did not confirm setWebhook");
+  console.log("webhook repaired and confirmed:", WEBHOOK_URL);
 }
 
-setInterval(() => { ensureWebhook(); }, 30 * 60 * 1000);
-setTimeout(() => { ensureWebhook(); }, 8000);
+const webhookSupervisor = createWebhookSupervisor(ensureWebhook, {
+  onError: (error) => console.error("webhook check failed", error.message),
+  baseDelayMs: 30000,
+  maxDelayMs: 300000,
+});
+
+setInterval(() => { void webhookSupervisor.check(); }, 30 * 60 * 1000);
+setTimeout(() => { void webhookSupervisor.check(); }, 8000);
 
 const server = http.createServer(async (req, res) => {
+  res.setHeader("strict-transport-security", "max-age=31536000");
+  res.setHeader("content-security-policy", "default-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+  res.setHeader("x-content-type-options", "nosniff");
+  res.setHeader("x-frame-options", "DENY");
+  res.setHeader("referrer-policy", "no-referrer");
   if (req.method === "GET" && (req.url === "/" || req.url === "/health")) {
     res.writeHead(200, { "content-type": "text/plain" });
     res.end("n3mak bot ok");
