@@ -10,6 +10,7 @@ const store = require("./store");
 const { getExposureIndex } = require("./exposure-index");
 const { getLatestBlockNumber, getTransferLogs, findMatchingTransfer } = require("./payment-verifier");
 const { loadOptionalOrders, createLocalPaymentInvoice } = require("./payment-orders");
+const { activeChannels } = require("./channel-routing");
 const OUTLETS = require("./outlets.json");
 store.init();
 const POST_EVERY_MS = 4 * 60 * 60 * 1000;
@@ -107,9 +108,8 @@ let CHANNEL_ID = process.env.TELEGRAM_CHANNEL_ID || "";
 
 async function resolveChannel() {
   if (CHANNEL_ID) return CHANNEL_ID;
-  const rows = await b44("https://base44.app/api/apps/6ab5921b9ca1863c59719606/entities/Channel?limit=1&sort=-created_date", "GET");
-  const list = Array.isArray(rows) ? rows : rows && rows.data ? rows.data : [];
-  if (list.length) CHANNEL_ID = String(list[0].chat_id || "");
+  const list = activeChannels(await store.listChannels(), STORE.channels);
+  if (list.length) CHANNEL_ID = list[0].chat_id;
   return CHANNEL_ID;
 }
 
@@ -122,14 +122,6 @@ async function rememberChannel(chat, silent) {
     saveStore(STORE);
   }
   await store.upsertChannel(CHANNEL_ID, chat.title || "").catch(() => null);
-  const rows = await b44("https://base44.app/api/apps/6ab5921b9ca1863c59719606/entities/Channel?limit=5", "GET");
-  const list = Array.isArray(rows) ? rows : rows && rows.data ? rows.data : [];
-  const found = list.find((r) => String(r.chat_id) === CHANNEL_ID);
-  const payload = { chat_id: CHANNEL_ID, title: chat.title || "", active: true };
-  const wr = found
-    ? await b44(`https://base44.app/api/apps/6ab5921b9ca1863c59719606/entities/Channel/${found.id}`, "PUT", payload)
-    : await b44("https://base44.app/api/apps/6ab5921b9ca1863c59719606/entities/Channel", "POST", payload);
-  if (!wr || (!wr.id && !wr.updated_date)) console.error("channel write rejected", JSON.stringify(wr).slice(0, 160));
   const ar = /[\u0600-\u06FF]/.test(chat.title || "");
   if (silent) return;
   await tg("sendMessage", {
@@ -161,14 +153,12 @@ function isArabicTitle(t) {
 }
 
 async function postToChannels() {
-  const rows = await b44("https://base44.app/api/apps/6ab5921b9ca1863c59719606/entities/Channel?limit=20", "GET");
-  const list = Array.isArray(rows) ? rows : rows && rows.data ? rows.data : [];
-  const active = list.filter((r) => r.active !== false && r.chat_id);
+  const active = activeChannels(await store.listChannels(), STORE.channels, CHANNEL_ID);
   for (const ch of active) {
     const ar = isArabicTitle(ch.title);
     const text = ar ? POSTS[postIndex % POSTS.length] : EN_POSTS[enIndex % EN_POSTS.length];
     await tg("sendMessage", { chat_id: String(ch.chat_id), text }).catch((e) => console.error("post fail", ch.chat_id, e.message));
-    await b44(`https://base44.app/api/apps/6ab5921b9ca1863c59719606/entities/Channel/${ch.id}`, "PUT", { last_post_at: new Date().toISOString() }).catch(() => null);
+    await store.upsertChannel(ch.chat_id, ch.title || "").catch(() => null);
   }
   postIndex += 1;
   enIndex += 1;
@@ -894,8 +884,7 @@ async function handleUpdate(u) {
   }
 
   if (text === "/post") {
-    const existing = await b44("https://base44.app/api/apps/6ab5921b9ca1863c59719606/entities/Channel?limit=20", "GET");
-    const list = Array.isArray(existing) ? existing : existing && existing.data ? existing.data : [];
+    const list = activeChannels(await store.listChannels(), STORE.channels, CHANNEL_ID);
     if (!list.length) {
       await tg("sendMessage", { chat_id: msg.chat.id, text: "القناة غير مربوطة بعد. أنشئ قناة تليجرام وأضف البوت كمشرف، ثم أرسل لي رقمها." });
       return;
