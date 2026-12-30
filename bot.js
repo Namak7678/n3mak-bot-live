@@ -9,6 +9,7 @@ const fs = require("fs");
 const store = require("./store");
 const { getExposureIndex } = require("./exposure-index");
 const { getLatestBlockNumber, getTransferLogs, findMatchingTransfer } = require("./payment-verifier");
+const { loadOptionalOrders, createLocalPaymentInvoice } = require("./payment-orders");
 const OUTLETS = require("./outlets.json");
 store.init();
 const POST_EVERY_MS = 4 * 60 * 60 * 1000;
@@ -69,10 +70,7 @@ async function usdcBalance() {
 const RESERVED_PAYMENT_AMOUNTS = new Set();
 
 async function uniquePaymentAmount(baseAmount) {
-  const pendingOrders = await b44(`${PAY_API}?q=${encodeURIComponent(JSON.stringify({ status: "pending" }))}`, "GET");
-  if (!pendingOrders || pendingOrders.error) return null;
-  const orderList = Array.isArray(pendingOrders) ? pendingOrders : Array.isArray(pendingOrders.data) ? pendingOrders.data : null;
-  if (!orderList) return null;
+  const orderList = await loadOptionalOrders(() => b44(`${PAY_API}?q=${encodeURIComponent(JSON.stringify({ status: "pending" }))}`, "GET"));
   const invoiceRows = await store.pendingInvoices();
   const pendingInvoices = Array.isArray(invoiceRows) ? invoiceRows : [];
   const used = new Set([
@@ -92,34 +90,17 @@ async function uniquePaymentAmount(baseAmount) {
 }
 
 async function createOrder(chatId, product, baseAmount) {
-  const amount = await uniquePaymentAmount(baseAmount);
-  if (amount === null) return null;
-  let latestBlock;
-  try {
-    latestBlock = await getLatestBlockNumber(RPC);
-  } catch (error) {
-    RESERVED_PAYMENT_AMOUNTS.delete(amount.toFixed(2));
-    throw error;
-  }
-  if (!latestBlock) {
-    RESERVED_PAYMENT_AMOUNTS.delete(amount.toFixed(2));
-    return null;
-  }
-  const createdBlock = (BigInt(latestBlock) + 1n).toString();
-  const orderId = "NMK" + Date.now().toString(36).toUpperCase();
-  let saved;
-  try {
-    saved = await b44(PAY_API, "POST", {
-      order_id: orderId, amount, created_block: createdBlock, last_checked_block: latestBlock,
-      chat_id: String(chatId), product, status: "pending", currency: "USDC",
-    });
-  } catch (error) {
-    RESERVED_PAYMENT_AMOUNTS.delete(amount.toFixed(2));
-    throw error;
-  }
-  RESERVED_PAYMENT_AMOUNTS.delete(amount.toFixed(2));
-  if (!saved || saved.error || !saved.id) return null;
-  return { orderId, amount };
+  return createLocalPaymentInvoice({
+    chatId,
+    product,
+    baseAmount,
+    address: PAY_ADDR,
+    rpcUrl: RPC,
+    getUniqueAmount: uniquePaymentAmount,
+    getLatestBlockNumber,
+    store,
+    releaseUniqueAmount: (amount) => RESERVED_PAYMENT_AMOUNTS.delete(Number(amount).toFixed(2)),
+  });
 }
 
 let CHANNEL_ID = process.env.TELEGRAM_CHANNEL_ID || "";
@@ -205,9 +186,9 @@ const SHOP = [
   { slug: "discovery", ar: "مجموعة الاكتشاف", size: "طقم", sar: 290 },
 ];
 const TIERS = {
-  support: { name: "مساعد خدمة عملاء", usd: 1500, days: 3 },
-  content: { name: "أتمتة المحتوى والنشر", usd: 900, days: 5 },
-  integrate: { name: "ربط الأنظمة ولوحة تحكم", usd: 3000, days: 10 },
+  support: { name: "مساعد خدمة عملاء", usd: 1500, monthly: 200, days: 3 },
+  content: { name: "أتمتة المحتوى والنشر", usd: 900, monthly: 150, days: 5 },
+  integrate: { name: "ربط الأنظمة ولوحة تحكم", usd: 3000, monthly: 400, days: 10 },
 };
 const SAR_PER_USD = 3.75;
 const usd = (sar) => Math.round((sar / SAR_PER_USD) * 100) / 100;
@@ -282,14 +263,8 @@ async function blueHole(url) {
 const CLAIMED_PAYMENT_TXS = new Set();
 
 async function checkPayments() {
-  const pendingOrderResponse = await b44(`${PAY_API}?q=${encodeURIComponent(JSON.stringify({ status: "pending" }))}`, "GET");
-  if (!pendingOrderResponse || pendingOrderResponse.error) throw new Error("Could not read pending payment orders");
-  const pendingOrders = Array.isArray(pendingOrderResponse) ? pendingOrderResponse : Array.isArray(pendingOrderResponse.data) ? pendingOrderResponse.data : null;
-  if (!pendingOrders) throw new Error("Pending payment orders response was invalid");
-  const paidOrderResponse = await b44(`${PAY_API}?q=${encodeURIComponent(JSON.stringify({ status: "paid" }))}&limit=1000`, "GET");
-  if (!paidOrderResponse || paidOrderResponse.error) throw new Error("Could not read paid payment orders");
-  const paidOrders = Array.isArray(paidOrderResponse) ? paidOrderResponse : Array.isArray(paidOrderResponse.data) ? paidOrderResponse.data : null;
-  if (!paidOrders) throw new Error("Paid payment orders response was invalid");
+  const pendingOrders = await loadOptionalOrders(() => b44(`${PAY_API}?q=${encodeURIComponent(JSON.stringify({ status: "pending" }))}`, "GET"));
+  const paidOrders = await loadOptionalOrders(() => b44(`${PAY_API}?q=${encodeURIComponent(JSON.stringify({ status: "paid" }))}&limit=1000`, "GET"));
   const pendingInvoices = await store.pendingInvoices();
   const paidInvoiceHashes = await store.paidInvoiceTxHashes();
   const pending = [
@@ -582,7 +557,7 @@ async function handleUpdate(u) {
       }
       await tg("sendMessage", {
         chat_id: chatId,
-        text: `عرض سعر جاهز: ${o.orderId}\n\n${tier.name}\nرسوم الإعداد: ${tier.usd} دولار + 200 دولار شهريا صيانة\nدفعة البدء الآن (50%): ${o.amount} USDC\nالمتبقي عند التسليم (50%).\nمدة التسليم: ${tier.days} أيام عمل\n\nأرسل ${o.amount} USDC على شبكة BNB Smart Chain إلى:\n${PAY_ADDR}\n\nيتحقق البوت من التحويل على الشبكة قبل تأكيد الطلب.`,
+        text: `عرض سعر جاهز: ${o.orderId}\n\n${tier.name}\nرسوم الإعداد: ${tier.usd} دولار + ${tier.monthly} دولار شهريا صيانة\nدفعة البدء الآن (50%): ${o.amount} USDC\nالمتبقي عند التسليم (50%).\nمدة التسليم: ${tier.days} أيام عمل\n\nصفحة الفاتورة: https://namak7678.github.io/n3mak-pay/?id=${o.invoiceCode}\nأرسل ${o.amount} USDC على شبكة BNB Smart Chain إلى:\n${PAY_ADDR}\n\nيتحقق البوت من التحويل على الشبكة قبل تأكيد الطلب.`,
         reply_markup: { inline_keyboard: [[{ text: "رمز QR للعنوان", url: `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${PAY_ADDR}` }]] },
       });
       return;
