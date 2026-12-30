@@ -469,6 +469,8 @@ function mainKeyboard() {
 }
 
 async function recordSale(plan, stars, chargeId, userId, username) {
+  const product = `${plan} | user:${userId}${username ? " @" + username : ""}`;
+  await store.recordSaleEntry(chargeId, userId, product, stars, "XTR");
   if (!BASE44_TOKEN) return;
   try {
     await fetch(BASE44_SALES, {
@@ -479,11 +481,11 @@ async function recordSale(plan, stars, chargeId, userId, username) {
         amount: stars,
         currency: "XTR",
         store: "N3mak Bot",
-        product: `${plan} | user:${userId}${username ? " @" + username : ""}`,
+        product,
       }),
     });
   } catch (e) {
-    console.error("sale record failed", e.message);
+    console.error("sale mirror failed", e.message);
   }
 }
 
@@ -840,7 +842,7 @@ async function handleUpdate(u) {
     }
     await tg("sendMessage", {
       chat_id: msg.chat.id,
-      text: `طلبك جاهز: ${o.orderId}\nالمنتج: ${product}\n\n${item ? "المبلغ الإجمالي مع الشحن" : "دفعة البدء (50% من رسوم الإعداد)"}: ${o.amount} USDC\nأرسل المبلغ على شبكة BNB Smart Chain إلى:\n${PAY_ADDR}\n\nUSDC على BSC فقط. لن يتأكد الطلب إلا بعد مطابقة التحويل على الشبكة.`,
+      text: `طلبك جاهز: ${o.orderId}\nالمنتج: ${product}\n\n${item ? "المبلغ الإجمالي مع الشحن" : "دفعة البدء (50% من رسوم الإعداد)"}: ${o.amount} USDC\nصفحة الفاتورة: https://namak7678.github.io/n3mak-pay/?id=${o.invoiceCode}\nأرسل المبلغ على شبكة BNB Smart Chain إلى:\n${PAY_ADDR}\n\nUSDC على BSC فقط. لن يتأكد الطلب إلا بعد مطابقة التحويل على الشبكة.`,
       reply_markup: { inline_keyboard: [[{ text: "رمز QR", url: `https://api.qrserver.com/v1/create-qr-code/?size=300x300&data=${PAY_ADDR}` }]] },
     });
     return;
@@ -1043,6 +1045,8 @@ const server = http.createServer(async (req, res) => {
     const key = new URL(req.url, "http://x").searchParams.get("key");
     if (key !== process.env.TELEGRAM_BOT_TOKEN) { res.writeHead(403).end("no"); return; }
     const inv = await store.invoiceStats();
+    const sales = await store.salesSummary();
+    const salesText = sales.map((s) => `${s.currency}: ${s.transactions} عملية، ${s.volume}`).join(" | ") || "لا توجد مبيعات مسجلة";
     const chans = await store.listChannels();
     const sigs = await store.countSignals();
     const visits = await store.visitStats();
@@ -1050,6 +1054,7 @@ const server = http.createServer(async (req, res) => {
     res.end(`<html dir="rtl"><body style="background:#07080b;color:#eef1f8;font-family:system-ui;padding:24px">
     <h1>لوحة N3mak</h1>
     <p>الفواتير: ${inv.paid} مدفوعة، ${inv.pending} منتظرة، الحجم ${inv.volume} USDC</p>
+    <p>المبيعات المسجلة: ${salesText}</p>
     <p>${(await store.recentInvoices(5)).map((x) => `${x.code} · ${x.amount} · ${x.status}`).join("<br>")}</p>
     <p>القنوات المربوطة: ${chans.length} | الإشارات: ${sigs}</p>
     <p>الزيارات: ${visits.map((v) => v.source + "=" + v.n).join(", ") || "لا شيء"}</p>
