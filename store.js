@@ -3,6 +3,7 @@
 const { Pool } = require("pg");
 
 const { nextRetryDelay } = require("./db-retry");
+const { recordSale: writeSale, getSalesSummary } = require("./sales-ledger");
 
 let pool = null;
 let ready = false;
@@ -472,6 +473,16 @@ async function cleanTestChannels() {
   } catch (e) { return 0; }
 }
 
+async function recordSaleEntry(paymentRef, chatId, product, amount, currency) {
+  if (!ready) return false;
+  return writeSale((sql, params) => pool.query(sql, params), { paymentRef, chatId, product, amount, currency });
+}
+
+async function salesSummary() {
+  if (!ready) return [];
+  return getSalesSummary((sql, params) => pool.query(sql, params));
+}
+
 function isReady() { return ready; }
 
-module.exports = { init, upsertChannel, listChannels, addOrder, recentOrders, nextPost, seedPosts, cleanTestChannels, recordVisit, visitStats, addSignal, recentSignals, countSignals, createInvoice, getInvoice, pendingInvoices, markInvoicePaid, updateInvoiceScanBlock, paidInvoiceTxHashes, invoiceStats, recentInvoices, createClient, getClient, countClients, addSubscriber, listSubscribers, signalsByCountry, exposureIndex, queueDraft, takeDrafts, markDraft, outboxStats, freshVictimsWithDomain, touchWatch, watchStats, signalsByKind, isReady };
+module.exports = { init, upsertChannel, listChannels, addOrder, recentOrders, nextPost, seedPosts, cleanTestChannels, recordVisit, visitStats, addSignal, recentSignals, countSignals, createInvoice, getInvoice, pendingInvoices, markInvoicePaid, updateInvoiceScanBlock, paidInvoiceTxHashes, invoiceStats, recentInvoices, createClient, getClient, countClients, addSubscriber, listSubscribers, signalsByCountry, exposureIndex, queueDraft, takeDrafts, markDraft, outboxStats, freshVictimsWithDomain, touchWatch, watchStats, signalsByKind, recordSaleEntry, salesSummary, isReady };
