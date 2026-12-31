@@ -14,15 +14,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          URL="https://n3mak-bot-n7dx.onrender.com/health"
+          URL="https://n3mak-bot-n7dx.onrender.com/status"
           for attempt in 1 2 3 4; do
-            if curl --fail --silent --show-error --max-time 25 "$URL"; then
-              echo
-              echo "N3mak Render health endpoint responded successfully."
+            BODY="$(curl --fail --silent --show-error --max-time 25 "$URL" || true)"
+            if [ -n "$BODY" ] && printf '%s' "$BODY" | jq -e '.ok == true and .storage_ready == true' >/dev/null; then
+              printf '%s\n' "$BODY"
+              echo "N3mak Render and persistent storage are ready."
               exit 0
             fi
-            echo "Health request attempt $attempt failed; retrying."
+            echo "Status/storage check attempt $attempt failed; retrying."
             sleep 10
           done
-          echo "N3mak Render health endpoint did not recover within the retry window."
+          printf 'Last status response: %s\n' "${BODY:-<empty>}"
+          echo "N3mak Render or persistent storage is not ready."
           exit 1
