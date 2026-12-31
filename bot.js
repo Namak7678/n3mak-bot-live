@@ -541,12 +541,14 @@ async function handleUpdate(u) {
       const tier = TIERS[key];
       await tg("answerCallbackQuery", { callback_query_id: cb.id });
       if (!tier) return;
+      await store.recordVisit(`quote_selected:${key}`, chatId).catch(() => null);
       const deposit = Number((tier.usd / 2).toFixed(2));
       const o = await createOrder(chatId, `${tier.name} — 50% setup deposit`, deposit);
       if (!o) {
         await tg("sendMessage", { chat_id: chatId, text: "تعذر إنشاء الطلب الآن، حاول بعد دقيقة." });
         return;
       }
+      await store.recordVisit(`quote_invoice_created:${key}`, chatId).catch(() => null);
       await tg("sendMessage", {
         chat_id: chatId,
         text: `عرض سعر جاهز: ${o.orderId}\n\n${tier.name}\nرسوم الإعداد: ${tier.usd} دولار + ${tier.monthly} دولار شهريا صيانة\nدفعة البدء الآن (50%): ${o.amount} USDC\nالمتبقي عند التسليم (50%).\nمدة التسليم: ${tier.days} أيام عمل\n\nصفحة الفاتورة: https://namak7678.github.io/n3mak-pay/?id=${o.invoiceCode}\nأرسل ${o.amount} USDC على شبكة BNB Smart Chain إلى:\n${PAY_ADDR}\n\nيتحقق البوت من التحويل على الشبكة قبل تأكيد الطلب.`,
