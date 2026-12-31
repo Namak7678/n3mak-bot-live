@@ -4,6 +4,7 @@ const { Pool } = require("pg");
 
 const { nextRetryDelay } = require("./db-retry");
 const { recordSale: writeSale, getSalesSummary } = require("./sales-ledger");
+const { getFinancialSummary } = require("./financial-report");
 
 let pool = null;
 let ready = false;
@@ -483,6 +484,12 @@ async function salesSummary() {
   return getSalesSummary((sql, params) => pool.query(sql, params));
 }
 
+async function financialSummary() {
+  if (!ready) throw new Error("Financial database is not ready");
+  await ensureInvoices();
+  return getFinancialSummary((sql, params) => pool.query(sql, params));
+}
+
 function isReady() { return ready; }
 
-module.exports = { init, upsertChannel, listChannels, addOrder, recentOrders, nextPost, seedPosts, cleanTestChannels, recordVisit, visitStats, addSignal, recentSignals, countSignals, createInvoice, getInvoice, pendingInvoices, markInvoicePaid, updateInvoiceScanBlock, paidInvoiceTxHashes, invoiceStats, recentInvoices, createClient, getClient, countClients, addSubscriber, listSubscribers, signalsByCountry, exposureIndex, queueDraft, takeDrafts, markDraft, outboxStats, freshVictimsWithDomain, touchWatch, watchStats, signalsByKind, recordSaleEntry, salesSummary, isReady };
+module.exports = { init, upsertChannel, listChannels, addOrder, recentOrders, nextPost, seedPosts, cleanTestChannels, recordVisit, visitStats, addSignal, recentSignals, countSignals, createInvoice, getInvoice, pendingInvoices, markInvoicePaid, updateInvoiceScanBlock, paidInvoiceTxHashes, invoiceStats, recentInvoices, createClient, getClient, countClients, addSubscriber, listSubscribers, signalsByCountry, exposureIndex, queueDraft, takeDrafts, markDraft, outboxStats, freshVictimsWithDomain, touchWatch, watchStats, signalsByKind, recordSaleEntry, salesSummary, financialSummary, isReady };

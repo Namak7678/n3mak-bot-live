@@ -1033,17 +1033,34 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "GET" && req.url.startsWith("/admin/panel")) {
     const key = new URL(req.url, "http://x").searchParams.get("key");
     if (key !== process.env.TELEGRAM_BOT_TOKEN) { res.writeHead(403).end("no"); return; }
-    const inv = await store.invoiceStats();
-    const sales = await store.salesSummary();
-    const salesText = sales.map((s) => `${s.currency}: ${s.transactions} عملية، ${s.volume}`).join(" | ") || "لا توجد مبيعات مسجلة";
+    const finance = await store.financialSummary().catch((error) => {
+      console.error("financial dashboard:", error.message);
+      return null;
+    });
+    const invoiceText = finance
+      ? finance.invoices.map((x) => x.currency + " / " + x.status + ": " + x.transactions + " فاتورة، " + x.volume).join(" | ") || "لا توجد فواتير"
+      : "بيانات الفواتير غير متاحة";
+    const salesText = finance
+      ? finance.sales.map((s) => s.currency + ": " + s.transactions + " عملية، " + s.volume).join(" | ") || "لا توجد مبيعات مسجلة"
+      : "دفتر المبيعات غير متاح";
+    const rec = finance && finance.reconciliation || {};
+    const exc = finance && finance.exceptions || {};
+    const reconciliationText = finance
+      ? "مدفوعات USDC المطابقة: " + (rec.paid_usdc_reconciled || 0)
+        + " | مدفوعات بلا سجل: " + (rec.paid_usdc_missing_ledger || 0)
+        + " | فواتير مدفوعة بلا TX: " + (rec.paid_usdc_missing_tx || 0)
+        + " | مجموعات TX مكررة: " + (exc.duplicate_invoice_tx_groups || 0)
+        + " | مبيعات USDC بلا فاتورة: " + (exc.unlinked_usdc_sales || 0)
+      : "تعذر إجراء المطابقة المالية";
     const chans = await store.listChannels();
     const sigs = await store.countSignals();
     const visits = await store.visitStats();
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     res.end(`<html dir="rtl"><body style="background:#07080b;color:#eef1f8;font-family:system-ui;padding:24px">
     <h1>لوحة N3mak</h1>
-    <p>الفواتير: ${inv.paid} مدفوعة، ${inv.pending} منتظرة، الحجم ${inv.volume} USDC</p>
-    <p>المبيعات المسجلة: ${salesText}</p>
+    <p>الفواتير حسب العملة والحالة: ${invoiceText}</p>
+    <p>دفتر المبيعات حسب العملة: ${salesText}</p>
+    <p>المطابقة المالية: ${reconciliationText}</p>
     <p>${(await store.recentInvoices(5)).map((x) => `${x.code} · ${x.amount} · ${x.status}`).join("<br>")}</p>
     <p>القنوات المربوطة: ${chans.length} | الإشارات: ${sigs}</p>
     <p>الزيارات: ${visits.map((v) => v.source + "=" + v.n).join(", ") || "لا شيء"}</p>
