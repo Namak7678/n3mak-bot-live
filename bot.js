@@ -580,7 +580,7 @@ async function handleUpdate(u) {
   }
 
   const text = msg.text || "";
-  const txCommand = text.match(/^\\/tx(?:@N3mak_bot)?\\s+([A-Z0-9]+)\\s+(0x[0-9a-f]{64})\\s*$/i);
+  const txCommand = text.match(/^\/tx(?:@N3mak_bot)?\s+([A-Z0-9]+)\s+(0x[0-9a-f]{64})\s*$/i);
   const plainTxHash = text.match(/^(0x[0-9a-f]{64})$/i);
   if (txCommand || plainTxHash) {
     if (msg.chat.type !== "private") {
