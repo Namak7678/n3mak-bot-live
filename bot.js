@@ -945,7 +945,7 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(inv ? 200 : 404, { "content-type": "application/json", "access-control-allow-origin": "*" });
     res.end(JSON.stringify(inv ? {
       code: inv.code, product: inv.product, amount: Number(inv.amount), currency: inv.currency,
-      status: inv.status, created: inv.created, paid_at: inv.paid_at,
+      status: inv.status, address: inv.address, created: inv.created, paid_at: inv.paid_at,
     } : { error: "not found" }));
     return;
   }
