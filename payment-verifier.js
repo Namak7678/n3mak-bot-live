@@ -18,6 +18,37 @@ function amountToUnits(amount, decimals = TOKEN_DECIMALS) {
   return BigInt(whole) * scale + fractionalUnits;
 }
 
+function getUnambiguousTransferLogs(pendingRows, currentRow, logs) {
+  let expectedUnits;
+  let currentCreated;
+  try {
+    expectedUnits = amountToUnits(currentRow.item.amount);
+    currentCreated = asBigInt(currentRow.createdBlock);
+  } catch {
+    return [];
+  }
+  return (Array.isArray(logs) ? logs : []).filter((log) => {
+    if (!log || typeof log.data !== "string" || !/^0x[0-9a-f]+$/i.test(log.data)) return false;
+    let block;
+    let amount;
+    try {
+      block = asBigInt(log.blockNumber);
+      amount = asBigInt(log.data);
+    } catch {
+      return false;
+    }
+    if (block < currentCreated || amount !== expectedUnits) return false;
+    const candidates = (Array.isArray(pendingRows) ? pendingRows : []).filter((row) => {
+      try {
+        return asBigInt(row.createdBlock) <= block && amountToUnits(row.item.amount) === amount;
+      } catch {
+        return false;
+      }
+    });
+    return candidates.length === 1 && candidates[0] === currentRow;
+  });
+}
+
 function findMatchingTransfer(logs, expectedAmount, latestBlock, minConfirmations = 15, usedTxHashes = []) {
   const expectedUnits = amountToUnits(expectedAmount);
   const latest = asBigInt(latestBlock);
@@ -94,11 +125,47 @@ async function getTransferLogs({
   return logs;
 }
 
+async function verifyTransferReceipt({
+  rpcUrl,
+  tokenAddress,
+  recipientAddress,
+  txHash,
+  expectedAmount,
+  minConfirmations = 15,
+  fetchImpl = globalThis.fetch,
+}) {
+  if (!/^0x[0-9a-f]{64}$/i.test(txHash || "")) throw new Error("Invalid transaction hash");
+  if (!/^0x[0-9a-f]{40}$/i.test(tokenAddress || "") || !/^0x[0-9a-f]{40}$/i.test(recipientAddress || "")) {
+    throw new Error("Invalid BSC token or recipient address");
+  }
+  const receipt = await rpcCall(rpcUrl, "eth_getTransactionReceipt", [txHash], fetchImpl);
+  if (!receipt || receipt.status !== "0x1" || !Array.isArray(receipt.logs)) return null;
+  if (receipt.transactionHash && receipt.transactionHash.toLowerCase() !== txHash.toLowerCase()) return null;
+  const block = asBigInt(receipt.blockNumber);
+  const latest = asBigInt(await rpcCall(rpcUrl, "eth_blockNumber", [], fetchImpl));
+  if (block > latest) return null;
+  const confirmations = latest - block + 1n;
+  if (confirmations < BigInt(minConfirmations)) return null;
+  const expectedUnits = amountToUnits(expectedAmount);
+  const recipientTopic = "0x" + recipientAddress.slice(2).toLowerCase().padStart(64, "0");
+  const token = tokenAddress.toLowerCase();
+  const validTransfer = receipt.logs.some((log) => {
+    if (!log || String(log.address || "").toLowerCase() !== token) return false;
+    if (!Array.isArray(log.topics) || String(log.topics[0] || "").toLowerCase() !== TRANSFER_TOPIC) return false;
+    if (String(log.topics[2] || "").toLowerCase() !== recipientTopic) return false;
+    try { return asBigInt(log.data) === expectedUnits; } catch { return false; }
+  });
+  if (!validTransfer) return null;
+  return { txHash: txHash.toLowerCase(), blockNumber: block.toString(), confirmations: Number(confirmations) };
+}
+
 module.exports = {
   TRANSFER_TOPIC,
   TOKEN_DECIMALS,
   amountToUnits,
   findMatchingTransfer,
+  getUnambiguousTransferLogs,
+  verifyTransferReceipt,
   getLatestBlockNumber,
   getTransferLogs,
 };
