@@ -1038,15 +1038,19 @@ const server = http.createServer(async (req, res) => {
       return null;
     });
     const invoiceText = finance
-      ? finance.invoices.map((x) => `${x.currency} / `NaN: `NaN فاتورة، `NaN`).join(" | ") || "لا توجد فواتير"
+      ? finance.invoices.map((x) => x.currency + " / " + x.status + ": " + x.transactions + " فاتورة، " + x.volume).join(" | ") || "لا توجد فواتير"
       : "بيانات الفواتير غير متاحة";
     const salesText = finance
-      ? finance.sales.map((s) => `${s.currency}: `NaN عملية، `NaN`).join(" | ") || "لا توجد مبيعات مسجلة"
+      ? finance.sales.map((s) => s.currency + ": " + s.transactions + " عملية، " + s.volume).join(" | ") || "لا توجد مبيعات مسجلة"
       : "دفتر المبيعات غير متاح";
     const rec = finance && finance.reconciliation || {};
     const exc = finance && finance.exceptions || {};
     const reconciliationText = finance
-      ? `مدفوعات USDC المطابقة: `NaN | مدفوعات بلا سجل: `NaN | فواتير مدفوعة بلا TX: `NaN | تكرار TX: `NaN | مبيعات USDC بلا فاتورة: `NaN`
+      ? "مدفوعات USDC المطابقة: " + (rec.paid_usdc_reconciled || 0)
+        + " | مدفوعات بلا سجل: " + (rec.paid_usdc_missing_ledger || 0)
+        + " | فواتير مدفوعة بلا TX: " + (rec.paid_usdc_missing_tx || 0)
+        + " | مجموعات TX مكررة: " + (exc.duplicate_invoice_tx_groups || 0)
+        + " | مبيعات USDC بلا فاتورة: " + (exc.unlinked_usdc_sales || 0)
       : "تعذر إجراء المطابقة المالية";
     const chans = await store.listChannels();
     const sigs = await store.countSignals();
