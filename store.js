@@ -258,12 +258,37 @@ async function pendingInvoices() {
 
 async function markInvoicePaid(code, txHash, blockNumber) {
   if (!ready || !txHash || !blockNumber) return false;
+  let client;
   try {
-    const r = await pool.query(
-      "UPDATE invoices SET status='paid', paid_at=NOW(), tx_hash=$2, block_number=$3 WHERE code=$1 AND status='pending' AND tx_hash IS NULL",
+    client = await pool.connect();
+    await client.query("BEGIN");
+    const updated = await client.query(
+      "UPDATE invoices SET status='paid', paid_at=NOW(), tx_hash=$2, block_number=$3 WHERE code=$1 AND status='pending' AND tx_hash IS NULL RETURNING chat_id, product, amount, currency",
       [code, txHash, blockNumber]);
-    return r.rowCount === 1;
-  } catch (e) { return false; }
+    if (updated.rowCount !== 1) {
+      await client.query("COMMIT");
+      return false;
+    }
+    const invoice = updated.rows[0];
+    const recorded = await writeSale((sql, params) => client.query(sql, params), {
+      paymentRef: txHash,
+      chatId: invoice.chat_id || "unknown",
+      product: invoice.product || "N3mak USDC invoice",
+      amount: invoice.amount,
+      currency: invoice.currency || "USDC",
+    });
+    if (!recorded) throw new Error("confirmed USDC invoice could not be recorded in sales ledger");
+    await client.query("COMMIT");
+    return true;
+  } catch (e) {
+    if (client) {
+      try { await client.query("ROLLBACK"); } catch (_) {}
+    }
+    console.error("markInvoicePaid:", e.message);
+    return false;
+  } finally {
+    if (client) client.release();
+  }
 }
 
 async function updateInvoiceScanBlock(code, blockNumber) {
