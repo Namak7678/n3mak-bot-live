@@ -599,7 +599,7 @@ async function handleUpdate(u) {
     if (payload === "quote") {
       await tg("sendMessage", {
         chat_id: msg.chat.id,
-        text: "اختر الخدمة المطلوبة وسننشئ لك طلب دفع بالدفعة الأولى المحددة، بعد مراجعة النطاق:",
+        text: "اختر الخدمة المطلوبة وسننشئ لك طلب دفع بالدفعة الأولى المحددة:",
         reply_markup: {
           inline_keyboard: [
             [{ text: "مساعد خدمة عملاء — 1500$", callback_data: "quote_support" }],
