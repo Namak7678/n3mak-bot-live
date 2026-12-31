@@ -596,6 +596,20 @@ async function handleUpdate(u) {
   if (text.startsWith("/start")) {
     const payload = (text.split(" ")[1] || "").trim();
     await store.recordVisit(payload || "direct", msg.chat.id).catch(() => null);
+    if (payload === "quote") {
+      await tg("sendMessage", {
+        chat_id: msg.chat.id,
+        text: "اختر الخدمة المطلوبة وسننشئ لك طلب دفع بالدفعة الأولى المحددة:",
+        reply_markup: {
+          inline_keyboard: [
+            [{ text: "مساعد خدمة عملاء — 1500$", callback_data: "quote_support" }],
+            [{ text: "أتمتة المحتوى — 900$", callback_data: "quote_content" }],
+            [{ text: "ربط الأنظمة — 3000$", callback_data: "quote_integrate" }],
+          ],
+        },
+      });
+      return;
+    }
   }
 
   if (text === "/start") {
