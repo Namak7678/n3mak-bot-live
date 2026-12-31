@@ -536,6 +536,14 @@ async function handleUpdate(u) {
   if (cb) {
     const data = cb.data || "";
     const chatId = cb.message ? cb.message.chat.id : cb.from.id;
+    if (data === "fix_scope") {
+      await tg("answerCallbackQuery", { callback_query_id: cb.id });
+      await tg("sendMessage", {
+        chat_id: chatId,
+        text: "لإعداد عرض إصلاح دقيق لموقعك، أرسل رابط الموقع ووصف أهم المشكلات أو التغييرات المطلوبة. سنراجع النطاق ونرسل سعرا ومدة تسليم ثابتين قبل بدء أي عمل أو طلب أي دفعة.",
+      });
+      return;
+    }
     if (data.startsWith("quote_")) {
       const key = data.slice(6);
       const tier = TIERS[key];
@@ -671,7 +679,7 @@ async function handleUpdate(u) {
       text: `بلو هول\n\n${r.url}\nالتقنيات: ${r.stack.join(", ") || "غير معروفة"}\nدرجة الجاهزية: ${r.score}\n\nالثغرات:\n${gaps}\n\nقيمة الإصلاحات: ${r.value} دولار.`,
       reply_markup: { inline_keyboard: [
         [{ text: "الملف الكامل — 3800 ⭐", callback_data: "plan_blue_report" }],
-        [{ text: "تنفيذ الإصلاحات — عرض سعر", callback_data: "quote_support" }],
+        [{ text: "اطلب عرض إصلاح مخصص", callback_data: "fix_scope" }],
       ] },
     });
     LAST.set(msg.chat.id, { ...(LAST.get(msg.chat.id) || {}), blue: r });
