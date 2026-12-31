@@ -8,7 +8,7 @@ const BASE44_TOKEN = process.env.BASE44_SERVICE_TOKEN || process.env.BASE44_TOKE
 const fs = require("fs");
 const store = require("./store");
 const { getExposureIndex } = require("./exposure-index");
-const { getLatestBlockNumber, getTransferLogs, findMatchingTransfer } = require("./payment-verifier");
+const { getLatestBlockNumber, getTransferLogs, findMatchingTransfer, getUnambiguousTransferLogs, verifyTransferReceipt } = require("./payment-verifier");
 const { loadOptionalOrders, createLocalPaymentInvoice } = require("./payment-orders");
 const { activeChannels } = require("./channel-routing");
 const OUTLETS = require("./outlets.json");
@@ -286,9 +286,7 @@ async function checkPayments() {
   for (const row of pending) {
     const created = BigInt(row.createdBlock);
     const last = BigInt(row.lastBlock);
-    const eligibleLogs = logs.filter((log) => {
-      try { return BigInt(log.blockNumber) >= created; } catch { return false; }
-    });
+    const eligibleLogs = getUnambiguousTransferLogs(pending, row, logs);
     const match = findMatchingTransfer(eligibleLogs, row.item.amount, latestBlock, 15, usedTx);
     const checkpointDue = BigInt(latestBlock) - last >= 1000n;
     let updateOk = false;
@@ -582,6 +580,55 @@ async function handleUpdate(u) {
   }
 
   const text = msg.text || "";
+  const txCommand = text.match(/^\\/tx(?:@N3mak_bot)?\\s+([A-Z0-9]+)\\s+(0x[0-9a-f]{64})\\s*$/i);
+  const plainTxHash = text.match(/^(0x[0-9a-f]{64})$/i);
+  if (txCommand || plainTxHash) {
+    if (msg.chat.type !== "private") {
+      await tg("sendMessage", { chat_id: msg.chat.id, text: "أرسل رقم المعاملة في المحادثة الخاصة مع @N3mak_bot." });
+      return;
+    }
+    const ownedPending = (await store.pendingInvoices()).filter((invoice) => String(invoice.chat_id) === String(msg.chat.id));
+    const requestedCode = txCommand ? txCommand[1].toUpperCase() : "";
+    const invoice = requestedCode
+      ? ownedPending.find((item) => item.code === requestedCode)
+      : ownedPending.length === 1 ? ownedPending[0] : null;
+    if (!invoice) {
+      const help = ownedPending.length > 1
+        ? "لديك أكثر من فاتورة معلقة. أرسل: /tx رقم_الفاتورة رقم_المعاملة"
+        : "لا توجد فاتورة USDC معلقة مرتبطة بهذه المحادثة.";
+      await tg("sendMessage", { chat_id: msg.chat.id, text: help });
+      return;
+    }
+    if (!/^0x[0-9a-f]{40}$/i.test(invoice.address || "")) {
+      await tg("sendMessage", { chat_id: msg.chat.id, text: "عنوان الدفع الخاص بهذه الفاتورة غير متاح؛ لم يتم تأكيد أي دفعة." });
+      return;
+    }
+    await tg("sendMessage", { chat_id: msg.chat.id, text: "أتحقق من المعاملة على BNB Smart Chain..." });
+    let verified = null;
+    try {
+      verified = await verifyTransferReceipt({
+        rpcUrl: RPC, tokenAddress: USDC_BSC, recipientAddress: invoice.address,
+        txHash: (txCommand ? txCommand[2] : plainTxHash[1]),
+        expectedAmount: invoice.amount, minConfirmations: 15,
+      });
+    } catch (error) {
+      console.error("manual payment verification:", error.message);
+    }
+    if (!verified) {
+      await tg("sendMessage", { chat_id: msg.chat.id, text: "لم أتمكن من تأكيد هذه المعاملة. تحقق من رقمها والشبكة والعنوان والمبلغ، وانتظر 15 تأكيدًا على الأقل." });
+      return;
+    }
+    const paid = await store.markInvoicePaid(invoice.code, verified.txHash, verified.blockNumber);
+    if (!paid) {
+      const current = await store.getInvoice(invoice.code);
+      await tg("sendMessage", { chat_id: msg.chat.id, text: current && current.status === "paid"
+        ? "هذه الفاتورة مسجلة بالفعل كمدفوعة."
+        : "تعذر تسجيل الدفعة الآن؛ لم يتم اعتبارها مدفوعة. أعد المحاولة لاحقًا." });
+      return;
+    }
+    await tg("sendMessage", { chat_id: msg.chat.id, text: `تم تأكيد الدفعة وتسجيلها بنجاح.\\nالفاتورة: ${invoice.code}\\nالمبلغ: ${invoice.amount} USDC\\nالمعاملة: ${verified.txHash}` });
+    return;
+  }
 
   if (isGroupChat(msg.chat)) {
     // Register on ANY activity: Render wipes local disk on restart, so the group list
