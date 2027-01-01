@@ -11,6 +11,7 @@ const { getExposureIndex } = require("./exposure-index");
 const { getLatestBlockNumber, getTransferLogs, findMatchingTransfer } = require("./payment-verifier");
 const { loadOptionalOrders, createLocalPaymentInvoice } = require("./payment-orders");
 const { activeChannels } = require("./channel-routing");
+const { sendDarkWatch } = require("./dark-watch");
 const OUTLETS = require("./outlets.json");
 store.init();
 const POST_EVERY_MS = 4 * 60 * 60 * 1000;
