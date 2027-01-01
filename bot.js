@@ -733,16 +733,9 @@ async function handleUpdate(u) {
   }
 
   if (text.startsWith("/dark")) {
-    const tg = await store.signalsByKind("tg", 8);
+    const signals = await store.signalsByKind("tg", 8);
     const watch = await store.watchStats();
-    const chans = watch.map((w) => `${w.channel} (${w.posts})`).join(", ") || "لا قنوات بعد";
-    const body = tg.length
-      ? tg.map((x, i) => `${i + 1}. ${x.title}\n${x.detail}`).join("\n\n")
-      : "لا إشارات بعد من القنوات العامة.";
-    await tg("sendMessage", {
-      chat_id: msg.chat.id,
-      text: `دارك ووتش\n\nالقنوات: ${chans}\n\n${body}`,
-    });
+    await sendDarkWatch(msg.chat.id, signals, watch, (payload) => tg("sendMessage", payload));
     return;
   }
 
