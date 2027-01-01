@@ -21,4 +21,5 @@ jobs:
           node --check bot.js
           node --check store.js
           node --check payment-verifier.js
+          node --check stars-checkout.js
           node --check db-retry.js
