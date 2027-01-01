@@ -11,6 +11,7 @@ const { getExposureIndex } = require("./exposure-index");
 const { getLatestBlockNumber, getTransferLogs, findMatchingTransfer } = require("./payment-verifier");
 const { loadOptionalOrders, createLocalPaymentInvoice } = require("./payment-orders");
 const { activeChannels } = require("./channel-routing");
+const { validateStarsPreCheckout } = require("./stars-checkout");
 const OUTLETS = require("./outlets.json");
 store.init();
 const POST_EVERY_MS = 4 * 60 * 60 * 1000;
@@ -511,7 +512,12 @@ async function handleUpdate(u) {
     return;
   }
   if (u.pre_checkout_query) {
-    await tg("answerPreCheckoutQuery", { pre_checkout_query_id: u.pre_checkout_query.id, ok: true });
+    const validation = validateStarsPreCheckout(u.pre_checkout_query, PLANS);
+    await tg("answerPreCheckoutQuery", {
+      pre_checkout_query_id: u.pre_checkout_query.id,
+      ok: validation.ok,
+      ...(validation.ok ? {} : { error_message: "بيانات الفاتورة غير صالحة أو تغير سعر المنتج. أعد فتح الفاتورة من البوت." }),
+    });
     return;
   }
   const msg = u.message;
